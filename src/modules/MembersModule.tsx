@@ -29,6 +29,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { exportTableToExcel, exportTableToPDF, formatDateId } from '../lib/export';
 import { authFetch } from '../lib/firebase';
+import { getJakartaToday } from '../shared/datetime';
 
 interface Division {
   id: number;
@@ -72,7 +73,7 @@ const EMPTY_FORM = {
   address: '',
   phone: '',
   email: '',
-  joinDate: new Date().toISOString().slice(0, 10),
+  joinDate: getJakartaToday(),
   status: 'aktif' as 'aktif' | 'cuti' | 'alumni' | 'nonaktif',
   positionTitle: 'Anggota Aktif',
   divisionId: '',
@@ -179,9 +180,11 @@ export function MembersModule() {
 
   function openCreate() {
     setEditingMember(null);
+    const today = getJakartaToday();
     setForm({
       ...EMPTY_FORM,
-      memberCode: `KR-${new Date().getFullYear()}-${String(total + 1).padStart(3, '0')}`,
+      joinDate: today,
+      memberCode: `KR-${today.slice(0, 4)}-${String(total + 1).padStart(3, '0')}`,
     });
     setFormOpen(true);
   }
@@ -238,7 +241,10 @@ export function MembersModule() {
         positionTitle: form.positionTitle.trim(),
         divisionId: form.divisionId ? Number(form.divisionId) : null,
         photoUrl: form.photoUrl.trim() || null,
-        activityScore: Number(form.activityScore) || 75,
+        activityScore:
+          form.activityScore.trim() === ''
+            ? 75
+            : Math.max(0, Math.min(100, Number(form.activityScore) || 0)),
         bio: form.bio.trim() || null,
       };
 
@@ -299,7 +305,7 @@ export function MembersModule() {
           address: address || 'Perumahan Taman Edelweiss RT 11 / RW 12',
           phone: phone || '081200000000',
           email: email || `${memberCode.toLowerCase()}@kumpulanremaja1112.or.id`,
-          joinDate: new Date().toISOString().slice(0, 10),
+          joinDate: getJakartaToday(),
           status: 'aktif' as const,
           positionTitle: positionTitle || 'Anggota Aktif',
         };
@@ -560,10 +566,34 @@ export function MembersModule() {
                     </div>
                   </div>
                 </div>
-                <div className="flex flex-col items-end gap-1 shrink-0">
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
                   <Button type="button" variant="outline" size="sm" onClick={() => openDetail(m.id)}>
                     Detail
                   </Button>
+                  {(can('members:write') || can('members:delete')) && (
+                    <div className="flex items-center gap-1">
+                      {can('members:write') && (
+                        <button
+                          type="button"
+                          onClick={() => openEdit(m)}
+                          aria-label={`Edit ${m.fullName}`}
+                          className="p-1.5 rounded border border-[#E4E2DC] text-[#5C6770] hover:text-[#182026] cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {can('members:delete') && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(m)}
+                          aria-label={`Hapus ${m.fullName}`}
+                          className="p-1.5 rounded border border-[#E4E2DC] text-[#5C6770] hover:text-[#B91C1C] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}

@@ -1337,7 +1337,7 @@ export function FinanceModule({
                     Buka Agenda: {tx.activityTitle}
                   </button>
                 )}
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <StatusText
                     tone={
                       tx.status === 'disetujui'
@@ -1349,26 +1349,54 @@ export function FinanceModule({
                   >
                     {tx.status}
                   </StatusText>
-                  {can('finance:approve') && tx.status === 'menunggu' && (
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => handleApprove(tx, 'disetujui')}
-                      >
-                        Setujui
-                      </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {can('finance:approve') && tx.status === 'menunggu' && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => handleApprove(tx, 'disetujui')}
+                        >
+                          Setujui
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setRejectTarget(tx)}
+                        >
+                          Tolak
+                        </Button>
+                      </>
+                    )}
+                    {can('finance:correct') && (
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => setRejectTarget(tx)}
+                        onClick={() => {
+                          setCorrectTx(tx);
+                          setCorrectAmount(String(tx.amount));
+                          setCorrectDate(tx.txDate);
+                          setCorrectDesc(tx.description);
+                          setCorrectReason('');
+                        }}
                       >
-                        Tolak
+                        Koreksi
                       </Button>
-                    </div>
-                  )}
+                    )}
+                    {can('finance:write') && !tx.isLocked && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(tx)}
+                        title="Hapus transaksi"
+                        className="p-1.5 rounded border border-[#E4E2DC] text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ))}

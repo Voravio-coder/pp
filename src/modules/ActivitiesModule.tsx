@@ -523,11 +523,31 @@ export function ActivitiesModule({
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <StatusText tone={meta.tone}>{meta.label}</StatusText>
                   <Button type="button" variant="outline" size="sm" onClick={() => setActiveDetailId(act.id)}>
                     Buka Keuangan
                   </Button>
+                  {can('activities:write') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(act)}
+                        className="p-2 rounded text-[#5C6770] hover:text-[#182026] hover:bg-[#F1EFE9] cursor-pointer"
+                        aria-label={`Edit ${act.title}`}
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(act)}
+                        className="p-2 rounded text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                        aria-label={`Hapus ${act.title}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -758,5 +778,3 @@ function AgendaFormContent({
     </form>
   );
 }
-
-export { List };

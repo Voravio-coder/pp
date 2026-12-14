@@ -117,7 +117,7 @@ export function UsersAdminModule() {
         <ErrorState message={error} onRetry={loadUsers} />
       ) : (
         <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-[#E4E2DC] bg-[#FAF9F6] text-[11px] font-semibold text-[#5C6770]">
@@ -174,6 +174,51 @@ export function UsersAdminModule() {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {/* Mobile List */}
+          <div className="md:hidden divide-y divide-[#E4E2DC]">
+            {users.map((u) => (
+              <div key={u.id} className="p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[#182026] truncate">{u.displayName}</p>
+                    <p className="text-xs text-[#5C6770] font-mono truncate">{u.email}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={u.id === currentUser?.id}
+                    onClick={() => updateRole(u, u.role, !u.isActive)}
+                    className="cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    <StatusText tone={u.isActive ? 'success' : 'danger'}>
+                      {u.isActive ? 'Aktif' : 'Dinonaktifkan'}
+                    </StatusText>
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Select
+                    value={u.role}
+                    disabled={u.id === currentUser?.id}
+                    onChange={(e) => updateRole(u, e.target.value as UserRole, u.isActive)}
+                    className="h-9 text-xs flex-1"
+                  >
+                    {USER_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABELS[r]}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button type="button" variant="outline" size="sm" onClick={() => issueResetCode(u)}>
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Kode Reset
+                  </Button>
+                </div>
+                <p className="font-mono text-[11px] text-[#5C6770]">
+                  Login terakhir: {formatDateTimeId(u.lastLoginAt)}
+                </p>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -326,8 +371,6 @@ export function OrgSettingsModule() {
     city: '',
     activePeriod: '',
     address: '',
-    contactEmail: '',
-    contactPhone: '',
     allowRegistration: false,
     emblemUrl: '',
   });
@@ -336,9 +379,19 @@ export function OrgSettingsModule() {
     void (async () => {
       try {
         const res = await authFetch('/api/settings');
-        const json = (await res.json()) as { settings: typeof form | null };
+        const json = (await res.json()) as { settings: Partial<typeof form> | null };
         if (res.ok && json.settings) {
-          setForm(json.settings);
+          const s = json.settings;
+          setForm({
+            orgName: s.orgName ?? '',
+            subUnit: s.subUnit ?? '',
+            district: s.district ?? '',
+            city: s.city ?? '',
+            activePeriod: s.activePeriod ?? '',
+            address: s.address ?? '',
+            allowRegistration: false,
+            emblemUrl: s.emblemUrl ?? '',
+          });
         }
         if (auth.currentUser) {
           setFbEmail(auth.currentUser.email ?? null);
@@ -462,7 +515,16 @@ export function OrgSettingsModule() {
     try {
       const res = await authFetch('/api/settings', {
         method: 'PATCH',
-        body: JSON.stringify({ ...form, allowRegistration: false }),
+        body: JSON.stringify({
+          orgName: form.orgName.trim(),
+          subUnit: form.subUnit.trim(),
+          district: form.district.trim(),
+          city: form.city.trim(),
+          activePeriod: form.activePeriod.trim(),
+          address: form.address.trim(),
+          allowRegistration: false,
+          emblemUrl: form.emblemUrl.trim() || null,
+        }),
       });
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error || 'Gagal menyimpan pengaturan.');
@@ -577,7 +639,7 @@ export function OrgSettingsModule() {
               <FormField label="Kode Reset dari Admin" required>
                 <Input
                   required
-                  placeholder="Kode 8 karakter"
+                  placeholder="Contoh: A1B2C3D4E5F6"
                   value={resetToken}
                   onChange={(e) => setResetToken(e.target.value)}
                   className="font-mono"
@@ -780,6 +842,13 @@ export function ProfileModule() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [savingPwd, setSavingPwd] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      setDisplayName(user.displayName || '');
+      setAvatarUrl(user.avatarUrl || '');
+    }
+  }, [user]);
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();

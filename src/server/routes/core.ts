@@ -261,6 +261,16 @@ coreRouter.post('/notifications/:id/read', requireAuth, async (req: AuthRequest,
       return;
     }
 
+    const targetNotif = await db
+      .select({ id: notifications.id })
+      .from(notifications)
+      .where(eq(notifications.id, id))
+      .limit(1);
+    if (targetNotif.length === 0) {
+      res.status(404).json({ error: 'Notifikasi tidak ditemukan.' });
+      return;
+    }
+
     const existing = await db
       .select()
       .from(notificationReads)

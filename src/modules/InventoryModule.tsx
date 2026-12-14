@@ -106,7 +106,7 @@ export function InventoryModule() {
     borrowerName: user?.displayName || '',
     quantity: '1',
     loanDate: getJakartaToday(),
-    dueDate: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
+    dueDate: getJakartaToday(new Date(Date.now() + 3 * 86400000)),
     purpose: '',
   });
 
@@ -332,9 +332,12 @@ export function InventoryModule() {
               size="sm"
               onClick={() => {
                 setLoanForm({
-                  ...loanForm,
                   itemId: items.find((i) => i.availableQuantity > 0)?.id.toString() || '',
                   borrowerName: user?.displayName || '',
+                  quantity: '1',
+                  loanDate: getJakartaToday(),
+                  dueDate: getJakartaToday(new Date(Date.now() + 3 * 86400000)),
+                  purpose: '',
                 });
                 setLoanFormOpen(true);
               }}
@@ -447,7 +450,7 @@ export function InventoryModule() {
                 const meta = COND_META[item.condition] || { label: item.condition, tone: 'neutral' };
                 return (
                   <div key={item.id} className="p-4 flex items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-sm font-semibold text-[#182026]">{item.name}</p>
                       <p className="text-xs text-[#5C6770]">
                         <span className="font-mono">{item.itemCode}</span> · {item.storageLocation}
@@ -459,6 +462,26 @@ export function InventoryModule() {
                         </span>
                       </div>
                     </div>
+                    {can('inventory:write') && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditItem(item)}
+                          className="p-2 rounded text-[#5C6770] hover:text-[#182026] hover:bg-[#F1EFE9] cursor-pointer"
+                          aria-label={`Edit ${item.name}`}
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(item)}
+                          className="p-2 rounded text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                          aria-label={`Hapus ${item.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

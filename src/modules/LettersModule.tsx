@@ -117,9 +117,12 @@ export function LettersModule() {
     setEditing(null);
     const num = String(letters.length + 1).padStart(3, '0');
     const today = getJakartaToday();
+    const romanMonths = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+    const monthIndex = Math.max(0, Math.min(11, Number(today.slice(5, 7)) - 1));
+    const romanMonth = romanMonths[monthIndex] || 'I';
     setForm({
       direction: 'keluar',
-      letterNumber: `${num}/KR-TE/XII/${today.slice(0, 4)}`,
+      letterNumber: `${num}/KR-TE/${romanMonth}/${today.slice(0, 4)}`,
       letterDate: today,
       subject: '',
       sender: `Sekretariat ${orgConfig.orgName}`,

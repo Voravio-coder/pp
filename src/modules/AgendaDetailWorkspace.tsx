@@ -899,8 +899,9 @@ export function AgendaDetailWorkspace({
     bundle;
   const statusMeta = AGENDA_STATUS_META[activity.status] || { label: activity.status, tone: 'neutral' };
   const isCompleted = activity.status === 'selesai';
+  const isCancelled = activity.status === 'dibatalkan';
   const canWriteAgendaFinance =
-    can('finance:write') && (!isCompleted || can('finance:correct'));
+    can('finance:write') && !isCancelled && (!isCompleted || can('finance:correct'));
 
   // Available DB members not yet added to this agenda
   const existingMemberIds = new Set(participants.map((p) => p.memberId).filter(Boolean));

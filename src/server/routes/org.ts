@@ -322,7 +322,7 @@ orgRouter.delete('/members/:id', requireAuth, requirePermission('members:delete'
     const [deleted] = await db
       .update(members)
       .set({ isDeleted: true, updatedAt: new Date() })
-      .where(eq(members.id, id))
+      .where(and(eq(members.id, id), eq(members.isDeleted, false)))
       .returning();
 
     if (!deleted) {
@@ -958,7 +958,7 @@ orgRouter.delete('/activities/:id', requireAuth, requirePermission('activities:w
     const [deleted] = await db
       .update(activities)
       .set({ isDeleted: true, updatedAt: new Date() })
-      .where(eq(activities.id, id))
+      .where(and(eq(activities.id, id), eq(activities.isDeleted, false)))
       .returning();
 
     if (!deleted) {
@@ -1014,11 +1014,20 @@ orgRouter.post('/activities/:id/participants', requireAuth, requirePermission('a
       return;
     }
 
-    const actRows = await db.select({ contributionPerPerson: activities.contributionPerPerson }).from(activities).where(eq(activities.id, activityId)).limit(1);
+    const actRows = await db
+      .select({ contributionPerPerson: activities.contributionPerPerson })
+      .from(activities)
+      .where(and(eq(activities.id, activityId), eq(activities.isDeleted, false)))
+      .limit(1);
+    if (actRows.length === 0) {
+      res.status(404).json({ error: 'Kegiatan tidak ditemukan.' });
+      return;
+    }
     const defaultContribution = Number(actRows[0]?.contributionPerPerson ?? 0);
 
-    const memberIdToUse = parsed.data.memberId ?? req.authUser!.memberId ?? null;
-    const guestNameToUse = memberIdToUse ? null : parsed.data.guestName || req.authUser!.displayName;
+    const trimmedGuestName = parsed.data.guestName?.trim() || null;
+    const memberIdToUse = parsed.data.memberId ?? (trimmedGuestName ? null : req.authUser!.memberId ?? null);
+    const guestNameToUse = memberIdToUse ? null : trimmedGuestName || req.authUser!.displayName;
 
     const [created] = await db
       .insert(activityParticipants)
@@ -1042,10 +1051,17 @@ orgRouter.post('/activities/:id/participants', requireAuth, requirePermission('a
 
 orgRouter.patch('/activities/:id/participants/:pid', requireAuth, requirePermission('activities:write'), async (req: AuthRequest, res) => {
   try {
+    const activityId = Number(req.params['id']);
     const pid = Number(req.params['pid']);
     const status = String(req.body?.registrationStatus || '');
-    if (!Number.isInteger(pid) || !['terdaftar', 'hadir', 'izin', 'tidak_hadir'].includes(status)) {
-      res.status(400).json({ error: 'Status kehadiran tidak valid.' });
+    if (
+      !Number.isInteger(activityId) ||
+      activityId <= 0 ||
+      !Number.isInteger(pid) ||
+      pid <= 0 ||
+      !['terdaftar', 'hadir', 'izin', 'tidak_hadir'].includes(status)
+    ) {
+      res.status(400).json({ error: 'Status kehadiran atau parameter peserta tidak valid.' });
       return;
     }
 
@@ -1055,8 +1071,13 @@ orgRouter.patch('/activities/:id/participants/:pid', requireAuth, requirePermiss
         registrationStatus: status,
         checkedInAt: status === 'hadir' ? new Date() : null,
       })
-      .where(eq(activityParticipants.id, pid))
+      .where(and(eq(activityParticipants.id, pid), eq(activityParticipants.activityId, activityId)))
       .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Peserta tidak ditemukan pada kegiatan ini.' });
+      return;
+    }
 
     res.json({ participant: updated });
   } catch (error) {
@@ -1067,8 +1088,23 @@ orgRouter.patch('/activities/:id/participants/:pid', requireAuth, requirePermiss
 
 orgRouter.delete('/activities/:id/participants/:pid', requireAuth, requirePermission('activities:write'), async (req, res) => {
   try {
+    const activityId = Number(req.params['id']);
     const pid = Number(req.params['pid']);
-    await db.delete(activityParticipants).where(eq(activityParticipants.id, pid));
+    if (!Number.isInteger(activityId) || activityId <= 0 || !Number.isInteger(pid) || pid <= 0) {
+      res.status(400).json({ error: 'Parameter peserta tidak valid.' });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(activityParticipants)
+      .where(and(eq(activityParticipants.id, pid), eq(activityParticipants.activityId, activityId)))
+      .returning();
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Peserta tidak ditemukan pada kegiatan ini.' });
+      return;
+    }
+
     res.json({ ok: true });
   } catch (error) {
     console.error('Remove participant error:', error);

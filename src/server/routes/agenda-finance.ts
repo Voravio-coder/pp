@@ -483,7 +483,7 @@ agendaFinanceRouter.patch(
       const activityId = Number(req.params['id']);
       const pid = Number(req.params['pid']);
       const parsed = updateParticipantSchema.safeParse(req.body);
-      if (!parsed.success || !Number.isInteger(activityId) || !Number.isInteger(pid)) {
+      if (!parsed.success || !Number.isInteger(activityId) || activityId <= 0 || !Number.isInteger(pid) || pid <= 0) {
         res.status(400).json({ error: 'Data pembaruan peserta tidak valid.' });
         return;
       }
@@ -581,6 +581,9 @@ agendaFinanceRouter.post(
         const act = actRows[0];
         if (!act) throw new Error('AGENDA_NOT_FOUND');
 
+        if (act.status === 'dibatalkan') {
+          throw new Error('AGENDA_CANCELLED');
+        }
         if (act.status === 'selesai' && !hasPermission(req.authUser!.role, 'finance:correct')) {
           throw new Error('AGENDA_LOCKED');
         }
@@ -686,6 +689,10 @@ agendaFinanceRouter.post(
           res.status(404).json({ error: 'Peserta tidak terdaftar pada agenda ini.' });
           return;
         }
+        if (error.message === 'AGENDA_CANCELLED') {
+          res.status(400).json({ error: 'Agenda telah dibatalkan. Tidak dapat mencatat pembayaran baru.' });
+          return;
+        }
         if (error.message === 'AGENDA_LOCKED') {
           res.status(403).json({ error: 'Agenda sudah selesai. Hanya peran berwenang yang dapat menambah/mengoreksi transaksi.' });
           return;
@@ -757,6 +764,9 @@ agendaFinanceRouter.post(
         const act = actRows[0];
         if (!act) throw new Error('AGENDA_NOT_FOUND');
 
+        if (act.status === 'dibatalkan') {
+          throw new Error('AGENDA_CANCELLED');
+        }
         if (act.status === 'selesai' && !hasPermission(req.authUser!.role, 'finance:correct')) {
           throw new Error('AGENDA_LOCKED');
         }
@@ -856,6 +866,10 @@ agendaFinanceRouter.post(
       if (error instanceof Error) {
         if (error.message === 'AGENDA_NOT_FOUND') {
           res.status(404).json({ error: 'Agenda tidak ditemukan.' });
+          return;
+        }
+        if (error.message === 'AGENDA_CANCELLED') {
+          res.status(400).json({ error: 'Agenda telah dibatalkan. Tidak dapat mencatat pengeluaran baru.' });
           return;
         }
         if (error.message === 'AGENDA_LOCKED') {

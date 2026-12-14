@@ -270,7 +270,14 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
       const origin = req.headers.origin;
       const host = req.headers['x-forwarded-host'] || req.headers.host;
       const requestedWith = req.headers['x-requested-with'];
-      const originHost = origin ? new URL(origin).host : null;
+      let originHost: string | null = null;
+      if (origin) {
+        try {
+          originHost = new URL(origin).host;
+        } catch {
+          originHost = null;
+        }
+      }
       if (!requestedWith && (!originHost || originHost !== host)) {
         res.status(403).json({ error: 'Permintaan lintas-origin tidak valid.' });
         return;

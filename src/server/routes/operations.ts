@@ -625,7 +625,15 @@ operationsRouter.patch('/finance/transactions/:id/approve', requireAuth, require
 operationsRouter.delete('/finance/transactions/:id', requireAuth, requirePermission('finance:write'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
-    const existing = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID transaksi tidak valid.' });
+      return;
+    }
+    const existing = await db
+      .select()
+      .from(transactions)
+      .where(and(eq(transactions.id, id), eq(transactions.isDeleted, false)))
+      .limit(1);
     if (!existing[0]) {
       res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
       return;
@@ -635,7 +643,10 @@ operationsRouter.delete('/finance/transactions/:id', requireAuth, requirePermiss
       return;
     }
 
-    await db.update(transactions).set({ isDeleted: true, updatedAt: new Date() }).where(eq(transactions.id, id));
+    await db
+      .update(transactions)
+      .set({ isDeleted: true, updatedAt: new Date() })
+      .where(and(eq(transactions.id, id), eq(transactions.isDeleted, false)));
     await writeAuditLog({
       req,
       action: 'DELETE_TRANSACTION',
@@ -744,34 +755,56 @@ operationsRouter.post('/inventory/items', requireAuth, requirePermission('invent
 operationsRouter.patch('/inventory/items/:id', requireAuth, requirePermission('inventory:write'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID barang tidak valid.' });
+      return;
+    }
     const parsed = itemSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Data perubahan inventaris tidak valid.' });
       return;
     }
 
-    const existing = await db.select().from(inventoryItems).where(eq(inventoryItems.id, id)).limit(1);
+    const existing = await db
+      .select()
+      .from(inventoryItems)
+      .where(and(eq(inventoryItems.id, id), eq(inventoryItems.isDeleted, false)))
+      .limit(1);
     if (!existing[0]) {
       res.status(404).json({ error: 'Barang inventaris tidak ditemukan.' });
       return;
     }
 
     const current = existing[0];
-    const borrowed = Math.max(0, current.quantity - current.availableQuantity);
+    const activeLoans = await db
+      .select({ quantity: inventoryLoans.quantity })
+      .from(inventoryLoans)
+      .where(and(eq(inventoryLoans.itemId, id), eq(inventoryLoans.status, 'dipinjam')));
+    const borrowed = activeLoans.reduce((sum, l) => sum + Number(l.quantity), 0);
     const nextQty = parsed.data.quantity ?? current.quantity;
     const nextAvail = Math.max(0, nextQty - borrowed);
+    const effectiveCondition = parsed.data.condition ?? current.condition;
+    const finalAvail = effectiveCondition === 'tidak_tersedia' || effectiveCondition === 'rusak' ? 0 : nextAvail;
 
     const safePhoto = parsed.data.photoUrl !== undefined ? sanitizeSafeUrl(parsed.data.photoUrl) : undefined;
     const [updated] = await db
       .update(inventoryItems)
       .set({
         ...parsed.data,
-        availableQuantity: parsed.data.condition === 'tidak_tersedia' ? 0 : nextAvail,
+        availableQuantity: finalAvail,
         ...(safePhoto !== undefined ? { photoUrl: safePhoto } : {}),
         updatedAt: new Date(),
       })
-      .where(eq(inventoryItems.id, id))
+      .where(and(eq(inventoryItems.id, id), eq(inventoryItems.isDeleted, false)))
       .returning();
+
+    await writeAuditLog({
+      req,
+      action: 'UPDATE_INVENTORY_ITEM',
+      entityType: 'inventory_items',
+      entityId: updated.id,
+      details: `Memperbarui barang inventaris ${updated.itemCode} - ${updated.name}`,
+    });
 
     res.json({ item: updated });
   } catch (error) {
@@ -783,7 +816,19 @@ operationsRouter.patch('/inventory/items/:id', requireAuth, requirePermission('i
 operationsRouter.delete('/inventory/items/:id', requireAuth, requirePermission('inventory:write'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
-    await db.update(inventoryItems).set({ isDeleted: true, updatedAt: new Date() }).where(eq(inventoryItems.id, id));
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID barang tidak valid.' });
+      return;
+    }
+    const [deleted] = await db
+      .update(inventoryItems)
+      .set({ isDeleted: true, updatedAt: new Date() })
+      .where(and(eq(inventoryItems.id, id), eq(inventoryItems.isDeleted, false)))
+      .returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Barang inventaris tidak ditemukan.' });
+      return;
+    }
     await writeAuditLog({
       req,
       action: 'DELETE_INVENTORY_ITEM',
@@ -885,6 +930,10 @@ operationsRouter.post('/inventory/loans', requireAuth, requirePermission('invent
 operationsRouter.patch('/inventory/loans/:id/status', requireAuth, requirePermission('inventory:loan_approve'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID peminjaman tidak valid.' });
+      return;
+    }
     const nextStatus = String(req.body?.status || '');
     if (!['dipinjam', 'dikembalikan', 'ditolak'].includes(nextStatus)) {
       res.status(400).json({ error: 'Status peminjaman tidak valid.' });
@@ -924,7 +973,7 @@ operationsRouter.patch('/inventory/loans/:id/status', requireAuth, requirePermis
         .update(inventoryLoans)
         .set({
           status: nextStatus,
-          returnDate: nextStatus === 'dikembalikan' ? new Date().toISOString().slice(0, 10) : loan.returnDate,
+          returnDate: nextStatus === 'dikembalikan' ? getJakartaToday() : loan.returnDate,
           approvedBy: req.authUser!.id,
           updatedAt: new Date(),
         })
@@ -1045,6 +1094,10 @@ operationsRouter.post('/letters', requireAuth, requirePermission('letters:write'
 operationsRouter.patch('/letters/:id', requireAuth, requirePermission('letters:write'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID surat tidak valid.' });
+      return;
+    }
     const parsed = letterSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Data surat tidak valid.' });
@@ -1061,6 +1114,19 @@ operationsRouter.patch('/letters/:id', requireAuth, requirePermission('letters:w
       .where(and(eq(letters.id, id), eq(letters.isDeleted, false)))
       .returning();
 
+    if (!updated) {
+      res.status(404).json({ error: 'Surat tidak ditemukan.' });
+      return;
+    }
+
+    await writeAuditLog({
+      req,
+      action: 'UPDATE_LETTER',
+      entityType: 'letters',
+      entityId: updated.id,
+      details: `Memperbarui surat ${updated.letterNumber} - ${updated.subject}`,
+    });
+
     res.json({ letter: updated });
   } catch (error) {
     console.error('Update letter error:', error);
@@ -1071,7 +1137,26 @@ operationsRouter.patch('/letters/:id', requireAuth, requirePermission('letters:w
 operationsRouter.delete('/letters/:id', requireAuth, requirePermission('letters:write'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
-    await db.update(letters).set({ isDeleted: true, updatedAt: new Date() }).where(eq(letters.id, id));
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID surat tidak valid.' });
+      return;
+    }
+    const [deleted] = await db
+      .update(letters)
+      .set({ isDeleted: true, updatedAt: new Date() })
+      .where(and(eq(letters.id, id), eq(letters.isDeleted, false)))
+      .returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Surat tidak ditemukan.' });
+      return;
+    }
+    await writeAuditLog({
+      req,
+      action: 'DELETE_LETTER',
+      entityType: 'letters',
+      entityId: deleted.id,
+      details: `Menghapus surat ${deleted.letterNumber}`,
+    });
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete letter error:', error);
@@ -1168,6 +1253,10 @@ operationsRouter.post('/announcements', requireAuth, requirePermission('announce
 operationsRouter.patch('/announcements/:id', requireAuth, requirePermission('announcements:write'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID pengumuman tidak valid.' });
+      return;
+    }
     const parsed = announcementSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Data pengumuman tidak valid.' });
@@ -1188,6 +1277,19 @@ operationsRouter.patch('/announcements/:id', requireAuth, requirePermission('ann
       .where(and(eq(announcements.id, id), eq(announcements.isDeleted, false)))
       .returning();
 
+    if (!updated) {
+      res.status(404).json({ error: 'Pengumuman tidak ditemukan.' });
+      return;
+    }
+
+    await writeAuditLog({
+      req,
+      action: 'UPDATE_ANNOUNCEMENT',
+      entityType: 'announcements',
+      entityId: updated.id,
+      details: `Memperbarui pengumuman "${updated.title}"`,
+    });
+
     res.json({ announcement: updated });
   } catch (error) {
     console.error('Update announcement error:', error);
@@ -1198,7 +1300,26 @@ operationsRouter.patch('/announcements/:id', requireAuth, requirePermission('ann
 operationsRouter.delete('/announcements/:id', requireAuth, requirePermission('announcements:write'), async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
-    await db.update(announcements).set({ isDeleted: true, updatedAt: new Date() }).where(eq(announcements.id, id));
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID pengumuman tidak valid.' });
+      return;
+    }
+    const [deleted] = await db
+      .update(announcements)
+      .set({ isDeleted: true, updatedAt: new Date() })
+      .where(and(eq(announcements.id, id), eq(announcements.isDeleted, false)))
+      .returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Pengumuman tidak ditemukan.' });
+      return;
+    }
+    await writeAuditLog({
+      req,
+      action: 'DELETE_ANNOUNCEMENT',
+      entityType: 'announcements',
+      entityId: deleted.id,
+      details: `Menghapus pengumuman "${deleted.title}"`,
+    });
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete announcement error:', error);
@@ -1316,6 +1437,21 @@ operationsRouter.patch('/documentation/albums/:id', requireAuth, requirePermissi
 operationsRouter.post('/documentation/albums/:id/photos', requireAuth, requirePermission('docs:write'), async (req: AuthRequest, res) => {
   try {
     const albumId = Number(req.params['id']);
+    if (!Number.isInteger(albumId) || albumId <= 0) {
+      res.status(400).json({ error: 'ID album tidak valid.' });
+      return;
+    }
+
+    const albumRows = await db
+      .select({ id: documentationAlbums.id })
+      .from(documentationAlbums)
+      .where(and(eq(documentationAlbums.id, albumId), eq(documentationAlbums.isDeleted, false)))
+      .limit(1);
+    if (albumRows.length === 0) {
+      res.status(404).json({ error: 'Album dokumentasi tidak ditemukan.' });
+      return;
+    }
+
     const imageUrl = sanitizeSafeUrl(String(req.body?.imageUrl || ''));
     const caption = String(req.body?.caption || '').trim();
     const mediaType = req.body?.mediaType === 'video' ? 'video' : 'image';
@@ -1373,7 +1509,12 @@ operationsRouter.delete('/documentation/photos/:id', requireAuth, requirePermiss
       .where(eq(documentationPhotos.id, id))
       .returning();
 
-    res.json({ ok: true, deletedPhoto: deletedPhoto ?? null });
+    if (!deletedPhoto) {
+      res.status(404).json({ error: 'Media dokumentasi tidak ditemukan.' });
+      return;
+    }
+
+    res.json({ ok: true, deletedPhoto });
   } catch (error) {
     console.error('Delete photo error:', error);
     res.status(500).json({ error: 'Gagal menghapus media dokumentasi.' });
@@ -1383,7 +1524,19 @@ operationsRouter.delete('/documentation/photos/:id', requireAuth, requirePermiss
 operationsRouter.delete('/documentation/albums/:id', requireAuth, requirePermission('docs:write'), async (req, res) => {
   try {
     const id = Number(req.params['id']);
-    await db.update(documentationAlbums).set({ isDeleted: true }).where(eq(documentationAlbums.id, id));
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID album tidak valid.' });
+      return;
+    }
+    const [deleted] = await db
+      .update(documentationAlbums)
+      .set({ isDeleted: true })
+      .where(and(eq(documentationAlbums.id, id), eq(documentationAlbums.isDeleted, false)))
+      .returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Album dokumentasi tidak ditemukan.' });
+      return;
+    }
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete album error:', error);
@@ -1501,7 +1654,15 @@ operationsRouter.post('/calendar', requireAuth, requirePermission('calendar:writ
 operationsRouter.delete('/calendar/:id', requireAuth, requirePermission('calendar:write'), async (req, res) => {
   try {
     const id = Number(req.params['id']);
-    await db.delete(calendarEvents).where(eq(calendarEvents.id, id));
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID agenda kalender tidak valid.' });
+      return;
+    }
+    const [deleted] = await db.delete(calendarEvents).where(eq(calendarEvents.id, id)).returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Agenda kalender tidak ditemukan.' });
+      return;
+    }
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete calendar event error:', error);
