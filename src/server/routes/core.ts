@@ -1,0 +1,566 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { Router } from 'express';
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../../db/index.ts';
+import {
+  activities,
+  announcements,
+  auditLogs,
+  calendarEvents,
+  governanceTerms,
+  inventoryItems,
+  inventoryLoans,
+  members,
+  notificationReads,
+  notifications,
+  orgSettings,
+  passwordResets,
+  transactions,
+  users,
+} from '../../db/schema.ts';
+import { hasPermission, isValidRole, USER_ROLES } from '../../shared/rbac.ts';
+import {
+  type AuthRequest,
+  requireAuth,
+  requirePermission,
+  writeAuditLog,
+} from '../auth-middleware.ts';
+import {
+  hashResetToken,
+  resolveSafeUploadPath,
+  sanitizeSafeUrl,
+  uploadMiddleware,
+} from '../security.ts';
+
+export const coreRouter = Router();
+
+coreRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = req.authUser!;
+    const canViewFinance = hasPermission(user.role, 'finance:read');
+    const canViewMembersPii = hasPermission(user.role, 'members:read_pii');
+
+    const [memberStats] = await db
+      .select({
+        total: sql<number>`count(*) filter (where is_deleted = false)::int`,
+        active: sql<number>`count(*) filter (where is_deleted = false and status = 'aktif')::int`,
+      })
+      .from(members);
+
+    const [govStats] = await db
+      .select({
+        activeOfficers: sql<number>`count(*) filter (where is_current = true)::int`,
+      })
+      .from(governanceTerms);
+
+    const [activityStats] = await db
+      .select({
+        total: sql<number>`count(*) filter (where is_deleted = false)::int`,
+        planned: sql<number>`count(*) filter (where is_deleted = false and status = 'direncanakan')::int`,
+        pending: sql<number>`count(*) filter (where is_deleted = false and status = 'menunggu_persetujuan')::int`,
+        ongoing: sql<number>`count(*) filter (where is_deleted = false and status = 'berlangsung')::int`,
+        completed: sql<number>`count(*) filter (where is_deleted = false and status = 'selesai')::int`,
+      })
+      .from(activities);
+
+    const upcomingActivities = await db
+      .select({
+        id: activities.id,
+        title: activities.title,
+        category: activities.category,
+        location: activities.location,
+        startAt: activities.startAt,
+        status: activities.status,
+      })
+      .from(activities)
+      .where(and(eq(activities.isDeleted, false), or(eq(activities.status, 'direncanakan'), eq(activities.status, 'berlangsung'), eq(activities.status, 'menunggu_persetujuan'))))
+      .orderBy(activities.startAt)
+      .limit(5);
+
+    const upcomingCalendar = await db
+      .select()
+      .from(calendarEvents)
+      .orderBy(calendarEvents.startAt)
+      .limit(4);
+
+    let financeSummary: {
+      balance: number;
+      totalIncome: number;
+      totalExpense: number;
+      pendingCount: number;
+      recentTransactions: Array<typeof transactions.$inferSelect>;
+    } | null = null;
+
+    if (canViewFinance) {
+      const [cashAgg] = await db
+        .select({
+          totalIncome: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'disetujui' and is_deleted = false then amount else 0 end), 0)::bigint`,
+          totalExpense: sql<number>`coalesce(sum(case when type = 'pengeluaran' and status = 'disetujui' and is_deleted = false then amount else 0 end), 0)::bigint`,
+          pendingCount: sql<number>`count(*) filter (where status = 'menunggu' and is_deleted = false)::int`,
+        })
+        .from(transactions);
+
+      const recentTx = await db
+        .select()
+        .from(transactions)
+        .where(eq(transactions.isDeleted, false))
+        .orderBy(desc(transactions.txDate), desc(transactions.id))
+        .limit(5);
+
+      const incomeNum = Number(cashAgg?.totalIncome ?? 0);
+      const expenseNum = Number(cashAgg?.totalExpense ?? 0);
+      financeSummary = {
+        balance: incomeNum - expenseNum,
+        totalIncome: incomeNum,
+        totalExpense: expenseNum,
+        pendingCount: cashAgg?.pendingCount ?? 0,
+        recentTransactions: recentTx,
+      };
+    }
+
+    const [inventoryStats] = await db
+      .select({
+        totalItems: sql<number>`count(*) filter (where is_deleted = false)::int`,
+        totalUnits: sql<number>`coalesce(sum(case when is_deleted = false then quantity else 0 end), 0)::int`,
+        availableUnits: sql<number>`coalesce(sum(case when is_deleted = false then available_quantity else 0 end), 0)::int`,
+        needsMaintenance: sql<number>`count(*) filter (where is_deleted = false and condition != 'baik')::int`,
+      })
+      .from(inventoryItems);
+
+    const [activeLoansStats] = await db
+      .select({
+        activeLoans: sql<number>`count(*) filter (where status = 'dipinjam')::int`,
+        pendingLoans: sql<number>`count(*) filter (where status = 'menunggu')::int`,
+      })
+      .from(inventoryLoans);
+
+    const recentAnnouncements = await db
+      .select()
+      .from(announcements)
+      .where(and(eq(announcements.isDeleted, false), eq(announcements.status, 'dipublikasikan')))
+      .orderBy(desc(announcements.isPriority), desc(announcements.publishedAt))
+      .limit(4);
+
+    const activeMembersList = await db
+      .select({
+        id: members.id,
+        memberCode: members.memberCode,
+        fullName: members.fullName,
+        positionTitle: members.positionTitle,
+        activityScore: members.activityScore,
+        photoUrl: members.photoUrl,
+        status: members.status,
+      })
+      .from(members)
+      .where(eq(members.isDeleted, false))
+      .orderBy(desc(members.activityScore))
+      .limit(5);
+
+    const allNotifs = await db
+      .select()
+      .from(notifications)
+      .where(or(isNull(notifications.targetUserId), eq(notifications.targetUserId, user.id)))
+      .orderBy(desc(notifications.createdAt))
+      .limit(20);
+
+    const readRows = await db
+      .select({ notificationId: notificationReads.notificationId })
+      .from(notificationReads)
+      .where(eq(notificationReads.userId, user.id));
+    const readSet = new Set(readRows.map((r) => r.notificationId));
+
+    const visibleNotifs = allNotifs.filter(
+      (n) => !n.targetRole || n.targetRole === user.role || user.role === 'super_admin',
+    );
+    const unreadNotifications = visibleNotifs.filter((n) => !readSet.has(n.id)).slice(0, 6);
+
+    res.json({
+      canViewFinance,
+      canViewMembersPii,
+      memberStats: memberStats ?? { total: 0, active: 0 },
+      activeOfficers: govStats?.activeOfficers ?? 0,
+      activityStats: activityStats ?? { total: 0, planned: 0, pending: 0, ongoing: 0, completed: 0 },
+      upcomingActivities,
+      upcomingCalendar,
+      financeSummary,
+      inventorySummary: {
+        ...(inventoryStats ?? { totalItems: 0, totalUnits: 0, availableUnits: 0, needsMaintenance: 0 }),
+        ...(activeLoansStats ?? { activeLoans: 0, pendingLoans: 0 }),
+      },
+      recentAnnouncements,
+      topActiveMembers: activeMembersList,
+      unreadNotifications,
+      unreadCount: visibleNotifs.filter((n) => !readSet.has(n.id)).length,
+    });
+  } catch (error) {
+    console.error('Dashboard aggregation error:', error);
+    res.status(500).json({ error: 'Gagal memuat ringkasan dashboard.' });
+  }
+});
+
+// Notifications
+coreRouter.get('/notifications', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = req.authUser!;
+    const rows = await db
+      .select()
+      .from(notifications)
+      .where(or(isNull(notifications.targetUserId), eq(notifications.targetUserId, user.id)))
+      .orderBy(desc(notifications.createdAt))
+      .limit(50);
+
+    const readRows = await db
+      .select({ notificationId: notificationReads.notificationId })
+      .from(notificationReads)
+      .where(eq(notificationReads.userId, user.id));
+    const readSet = new Set(readRows.map((r) => r.notificationId));
+
+    const filtered = rows
+      .filter((n) => !n.targetRole || n.targetRole === user.role || user.role === 'super_admin')
+      .map((n) => ({ ...n, isRead: readSet.has(n.id) }));
+
+    res.json({
+      notifications: filtered,
+      unreadCount: filtered.filter((n) => !n.isRead).length,
+    });
+  } catch (error) {
+    console.error('Failed to fetch notifications:', error);
+    res.status(500).json({ error: 'Gagal memuat notifikasi.' });
+  }
+});
+
+coreRouter.post('/notifications/:id/read', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID notifikasi tidak valid.' });
+      return;
+    }
+
+    const existing = await db
+      .select()
+      .from(notificationReads)
+      .where(and(eq(notificationReads.notificationId, id), eq(notificationReads.userId, req.authUser!.id)))
+      .limit(1);
+
+    if (existing.length === 0) {
+      await db.insert(notificationReads).values({
+        notificationId: id,
+        userId: req.authUser!.id,
+      });
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Mark notification read error:', error);
+    res.status(500).json({ error: 'Gagal menandai notifikasi.' });
+  }
+});
+
+coreRouter.post('/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = req.authUser!;
+    const rows = await db
+      .select({ id: notifications.id, targetRole: notifications.targetRole })
+      .from(notifications)
+      .where(or(isNull(notifications.targetUserId), eq(notifications.targetUserId, user.id)));
+
+    const readRows = await db
+      .select({ notificationId: notificationReads.notificationId })
+      .from(notificationReads)
+      .where(eq(notificationReads.userId, user.id));
+    const readSet = new Set(readRows.map((r) => r.notificationId));
+
+    const toInsert = rows
+      .filter((n) => (!n.targetRole || n.targetRole === user.role || user.role === 'super_admin') && !readSet.has(n.id))
+      .map((n) => ({ notificationId: n.id, userId: user.id }));
+
+    if (toInsert.length > 0) {
+      await db.insert(notificationReads).values(toInsert);
+    }
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Mark all notifications read error:', error);
+    res.status(500).json({ error: 'Gagal menandai seluruh notifikasi.' });
+  }
+});
+
+// Secure file upload & authenticated file serving
+coreRouter.post('/upload', requireAuth, (req: AuthRequest, res) => {
+  uploadMiddleware.single('file')(req, res, async (err: unknown) => {
+    if (err) {
+      const msg = err instanceof Error ? err.message : 'Unggahan file gagal.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'Tidak ada file yang diunggah.' });
+      return;
+    }
+
+    const url = `/api/files/${req.file.filename}`;
+    await writeAuditLog({
+      req,
+      action: 'UPLOAD_FILE',
+      entityType: 'files',
+      entityId: req.file.filename,
+      details: `Mengunggah berkas (${req.file.mimetype}, ${req.file.size} bytes)`,
+    });
+
+    res.status(201).json({
+      url,
+      filename: req.file.filename,
+      mimetype: req.file.mimetype,
+      size: req.file.size,
+    });
+  });
+});
+
+coreRouter.get('/files/:filename', requireAuth, (req, res) => {
+  const filename = req.params['filename'] ?? '';
+  const safePath = resolveSafeUploadPath(filename);
+  if (!safePath || !fs.existsSync(safePath)) {
+    res.status(404).json({ error: 'Berkas tidak ditemukan.' });
+    return;
+  }
+  res.sendFile(safePath);
+});
+
+// Admin: Users & Roles Management
+coreRouter.get('/admin/users', requireAuth, requirePermission('users:manage'), async (_req, res) => {
+  try {
+    const rows = await db
+      .select({
+        id: users.id,
+        uid: users.uid,
+        email: users.email,
+        displayName: users.displayName,
+        role: users.role,
+        avatarUrl: users.avatarUrl,
+        isActive: users.isActive,
+        memberId: users.memberId,
+        divisionId: users.divisionId,
+        lastLoginAt: users.lastLoginAt,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .orderBy(desc(users.createdAt));
+
+    res.json({ users: rows });
+  } catch (error) {
+    console.error('List users error:', error);
+    res.status(500).json({ error: 'Gagal memuat daftar pengguna.' });
+  }
+});
+
+const updateUserRoleSchema = z.object({
+  role: z.enum(USER_ROLES),
+  isActive: z.boolean().optional(),
+  divisionId: z.number().int().positive().nullable().optional(),
+  memberId: z.number().int().positive().nullable().optional(),
+});
+
+coreRouter.patch('/admin/users/:id', requireAuth, requirePermission('users:manage'), async (req: AuthRequest, res) => {
+  try {
+    const targetId = Number(req.params['id']);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+
+    const parsed = updateUserRoleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Data peran tidak valid.' });
+      return;
+    }
+
+    if (targetId === req.authUser!.id && parsed.data.role !== 'super_admin') {
+      res.status(400).json({ error: 'Anda tidak dapat menurunkan peran Super Admin milik sendiri.' });
+      return;
+    }
+
+    const [updated] = await db
+      .update(users)
+      .set({
+        role: parsed.data.role,
+        isActive: parsed.data.isActive ?? true,
+        divisionId: parsed.data.divisionId === undefined ? undefined : parsed.data.divisionId,
+        memberId: parsed.data.memberId === undefined ? undefined : parsed.data.memberId,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, targetId))
+      .returning({
+        id: users.id,
+        email: users.email,
+        displayName: users.displayName,
+        role: users.role,
+        isActive: users.isActive,
+      });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    await writeAuditLog({
+      req,
+      action: 'UPDATE_USER_ROLE',
+      entityType: 'users',
+      entityId: updated.id,
+      details: `Mengubah peran ${updated.email} menjadi ${updated.role} (aktif=${updated.isActive})`,
+    });
+
+    res.json({ user: updated });
+  } catch (error) {
+    console.error('Update user role error:', error);
+    res.status(500).json({ error: 'Gagal memperbarui peran pengguna.' });
+  }
+});
+
+// Admin generates one-time reset code securely for a local credential user
+coreRouter.post('/admin/users/:id/reset-token', requireAuth, requirePermission('users:manage'), async (req: AuthRequest, res) => {
+  try {
+    const targetId = Number(req.params['id']);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+
+    const targetRows = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (targetRows.length === 0) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    const rawToken = crypto.randomBytes(6).toString('hex').toUpperCase();
+    const tokenHash = hashResetToken(rawToken);
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+    await db.insert(passwordResets).values({
+      userId: targetId,
+      tokenHash,
+      expiresAt,
+    });
+
+    await writeAuditLog({
+      req,
+      action: 'ISSUE_PASSWORD_RESET',
+      entityType: 'users',
+      entityId: targetId,
+      details: `Menerbitkan kode reset sementara untuk ${targetRows[0].email}`,
+    });
+
+    res.json({
+      resetToken: rawToken,
+      expiresAt: expiresAt.toISOString(),
+    });
+  } catch (error) {
+    console.error('Issue reset token error:', error);
+    res.status(500).json({ error: 'Gagal menerbitkan kode reset.' });
+  }
+});
+
+// Audit Logs
+coreRouter.get('/admin/audit-logs', requireAuth, requirePermission('audit:read'), async (req, res) => {
+  try {
+    const page = Math.max(1, Number(req.query['page'] || 1));
+    const limit = Math.min(50, Math.max(10, Number(req.query['limit'] || 20)));
+    const offset = (page - 1) * limit;
+
+    const rows = await db
+      .select()
+      .from(auditLogs)
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(limit)
+      .offset(offset);
+
+    const [countRow] = await db.select({ total: sql<number>`count(*)::int` }).from(auditLogs);
+
+    res.json({
+      logs: rows,
+      total: countRow?.total ?? 0,
+      page,
+      limit,
+    });
+  } catch (error) {
+    console.error('Audit log fetch error:', error);
+    res.status(500).json({ error: 'Gagal memuat log audit.' });
+  }
+});
+
+// Organization settings
+coreRouter.get('/settings', requireAuth, async (_req, res) => {
+  try {
+    const rows = await db.select().from(orgSettings).limit(1);
+    res.json({ settings: rows[0] ?? null });
+  } catch (error) {
+    console.error('Get settings error:', error);
+    res.status(500).json({ error: 'Gagal memuat pengaturan organisasi.' });
+  }
+});
+
+const updateSettingsSchema = z.object({
+  orgName: z.string().trim().min(3).max(120),
+  subUnit: z.string().trim().min(2).max(120),
+  district: z.string().trim().min(2).max(100),
+  city: z.string().trim().min(2).max(100),
+  activePeriod: z.string().trim().min(4).max(30),
+  address: z.string().trim().min(5).max(300),
+  contactEmail: z.string().trim().email(),
+  contactPhone: z.string().trim().min(5).max(30),
+  allowRegistration: z.boolean(),
+  emblemUrl: z.string().trim().max(500).optional(),
+});
+
+coreRouter.patch('/settings', requireAuth, requirePermission('settings:manage'), async (req: AuthRequest, res) => {
+  try {
+    const parsed = updateSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Pengaturan tidak valid.' });
+      return;
+    }
+
+    const rows = await db.select().from(orgSettings).limit(1);
+    if (rows.length === 0) {
+      res.status(404).json({ error: 'Data pengaturan organisasi belum tersedia.' });
+      return;
+    }
+
+    const safeEmblem = parsed.data.emblemUrl ? sanitizeSafeUrl(parsed.data.emblemUrl) : undefined;
+    const [updated] = await db
+      .update(orgSettings)
+      .set({
+        orgName: parsed.data.orgName,
+        subUnit: parsed.data.subUnit,
+        district: parsed.data.district,
+        city: parsed.data.city,
+        activePeriod: parsed.data.activePeriod,
+        address: parsed.data.address,
+        contactEmail: parsed.data.contactEmail,
+        contactPhone: parsed.data.contactPhone,
+        allowRegistration: parsed.data.allowRegistration,
+        ...(safeEmblem ? { emblemUrl: safeEmblem } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(orgSettings.id, rows[0].id))
+      .returning();
+
+    await writeAuditLog({
+      req,
+      action: 'UPDATE_ORG_SETTINGS',
+      entityType: 'org_settings',
+      entityId: updated.id,
+      details: `Memperbarui profil & pengaturan organisasi (${updated.orgName}, registrasi=${updated.allowRegistration})`,
+    });
+
+    res.json({ settings: updated });
+  } catch (error) {
+    console.error('Update settings error:', error);
+    res.status(500).json({ error: 'Gagal menyimpan pengaturan organisasi.' });
+  }
+});
+
+// Keep reference to isValidRole to avoid unused warning if needed
+export { isValidRole };

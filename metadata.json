@@ -1,0 +1,6 @@
+{
+  "name": "SaktiTaruna — Sistem Manajemen Karang Taruna",
+  "description": "Platform manajemen organisasi Karang Taruna terpadu untuk pengelolaan anggota, kepengurusan, kegiatan, keuangan kas, inventaris, administrasi surat, dokumentasi, dan laporan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
