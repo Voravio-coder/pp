@@ -1,6 +1,6 @@
 {
-  "name": "SaktiTaruna — Sistem Manajemen Karang Taruna",
-  "description": "Platform manajemen organisasi Karang Taruna terpadu untuk pengelolaan anggota, kepengurusan, kegiatan, keuangan kas, inventaris, administrasi surat, dokumentasi, dan laporan.",
+  "name": "Kumpulan Remaja — RT 11 / RW 12 Taman Edelweiss",
+  "description": "Portal organisasi Kumpulan Remaja RT 11 / RW 12 Perumahan Taman Edelweiss, Desa Satria Jaya, Kabupaten Bekasi.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -26,6 +26,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { exportLetterDocument, formatDateId } from '../lib/export';
 import { authFetch } from '../lib/firebase';
+import { getJakartaToday } from '../shared/datetime';
 
 interface LetterRow {
   id: number;
@@ -46,19 +47,19 @@ const LETTER_TEMPLATES: Record<string, { category: string; subject: string; body
     category: 'Undangan',
     subject: 'Undangan Rapat Koordinasi Pengurus & Anggota',
     body:
-      'Dengan hormat,\n\nSehubungan dengan agenda program kerja Karang Taruna masa bakti berjalan, kami mengundang Saudara/i untuk menghadiri rapat koordinasi yang akan dilaksanakan pada:\n\nHari / Tanggal : ...\nWaktu          : 19.30 WIB - selesai\nTempat         : Balai Warga RW 05\nAgenda         : Pembahasan teknis pelaksanaan kegiatan.\n\nMengingat pentingnya agenda tersebut, kehadiran tepat waktu sangat kami harapkan. Atas perhatian dan kerja samanya kami ucapkan terima kasih.',
+      'Dengan hormat,\n\nSehubungan dengan agenda program kerja Kumpulan Remaja RT 11 / RW 12 Perumahan Taman Edelweiss masa bakti berjalan, kami mengundang Saudara/i untuk menghadiri rapat koordinasi yang akan dilaksanakan pada:\n\nHari / Tanggal : ...\nWaktu          : 19.30 WIB - selesai\nTempat         : Sekretariat / Balai Warga RT 11 RW 12 Taman Edelweiss\nAgenda         : Pembahasan teknis pelaksanaan kegiatan.\n\nMengingat pentingnya agenda tersebut, kehadiran tepat waktu sangat kami harapkan. Atas perhatian dan kerja samanya kami ucapkan terima kasih.',
   },
   izin: {
     category: 'Permohonan',
     subject: 'Permohonan Izin Penggunaan Fasilitas Lingkungan',
     body:
-      'Dengan hormat,\n\nDalam rangka mendukung kegiatan kepemudaan dan kemasyarakatan, kami selaku pengurus Karang Taruna mengajukan permohonan izin peminjaman/penggunaan fasilitas Balai Warga pada tanggal ... pukul ... WIB.\n\nKami berkomitmen menjaga ketertiban, kebersihan, dan keutuhan sarana selama kegiatan berlangsung.\n\nDemikian permohonan ini kami sampaikan. Atas izin dan dukungannya kami ucapkan terima kasih.',
+      'Dengan hormat,\n\nDalam rangka mendukung kegiatan kepemudaan dan kemasyarakatan, kami selaku pengurus Kumpulan Remaja RT 11 / RW 12 mengajukan permohonan izin peminjaman/penggunaan fasilitas Balai Warga Taman Edelweiss pada tanggal ... pukul ... WIB.\n\nKami berkomitmen menjaga ketertiban, kebersihan, dan keutuhan sarana selama kegiatan berlangsung.\n\nDemikian permohonan ini kami sampaikan. Atas izin dan dukungannya kami ucapkan terima kasih.',
   },
   tugas: {
     category: 'Keputusan',
     subject: 'Surat Tugas Panitia Pelaksana Kegiatan',
     body:
-      'Yang bertanda tangan di bawah ini, Ketua Karang Taruna menugaskan kepada pengurus/anggota yang tercantum untuk melaksanakan koordinasi persiapan, logistik, dan pelaporan kegiatan sesuai jadwal yang ditetapkan.\n\nSurat tugas ini berlaku sejak tanggal diterbitkan hingga selesainya laporan pertanggungjawaban kegiatan.',
+      'Yang bertanda tangan di bawah ini, Ketua Kumpulan Remaja RT 11 / RW 12 menugaskan kepada pengurus/anggota yang tercantum untuk melaksanakan koordinasi persiapan, logistik, dan pelaporan kegiatan sesuai jadwal yang ditetapkan.\n\nSurat tugas ini berlaku sejak tanggal diterbitkan hingga selesainya laporan pertanggungjawaban kegiatan.',
   },
 };
 
@@ -80,7 +81,7 @@ export function LettersModule() {
   const [form, setForm] = useState({
     direction: 'keluar' as 'masuk' | 'keluar',
     letterNumber: '',
-    letterDate: new Date().toISOString().slice(0, 10),
+    letterDate: getJakartaToday(),
     subject: '',
     sender: `Sekretariat ${orgConfig.orgName}`,
     recipient: '',
@@ -114,11 +115,12 @@ export function LettersModule() {
 
   function openCreate() {
     setEditing(null);
-    const num = String(letters.length + 20).padStart(3, '0');
+    const num = String(letters.length + 1).padStart(3, '0');
+    const today = getJakartaToday();
     setForm({
       direction: 'keluar',
-      letterNumber: `${num}/KT-BM/XII/${new Date().getFullYear()}`,
-      letterDate: new Date().toISOString().slice(0, 10),
+      letterNumber: `${num}/KR-TE/XII/${today.slice(0, 4)}`,
+      letterDate: today,
       subject: '',
       sender: `Sekretariat ${orgConfig.orgName}`,
       recipient: '',

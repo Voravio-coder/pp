@@ -139,6 +139,11 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'image/png': '.png',
   'image/webp': '.webp',
   'application/pdf': '.pdf',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/x-matroska': '.mkv',
+  'video/ogg': '.ogv',
 };
 
 export const uploadMiddleware = multer({
@@ -149,19 +154,19 @@ export const uploadMiddleware = multer({
     filename: (_req, file, cb) => {
       const ext = ALLOWED_MIME_TO_EXT[file.mimetype];
       if (!ext) {
-        cb(new Error('Tipe file tidak diizinkan. Gunakan JPG, PNG, WebP, atau PDF.'), '');
+        cb(new Error('Tipe file tidak diizinkan. Gunakan foto (JPG/PNG/WebP), video (MP4/WebM/MOV), atau PDF.'), '');
         return;
       }
       cb(null, `${crypto.randomUUID()}${ext}`);
     },
   }),
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5 MB max
+    fileSize: 50 * 1024 * 1024, // 50 MB max (supports documentation video)
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
     if (!ALLOWED_MIME_TO_EXT[file.mimetype]) {
-      cb(new Error('Tipe file tidak diizinkan. Gunakan JPG, PNG, WebP, atau PDF.'));
+      cb(new Error('Tipe file tidak diizinkan. Gunakan foto (JPG/PNG/WebP), video (MP4/WebM/MOV), atau PDF.'));
       return;
     }
     cb(null, true);
@@ -169,7 +174,7 @@ export const uploadMiddleware = multer({
 });
 
 export function resolveSafeUploadPath(filename: string): string | null {
-  if (!/^[a-zA-Z0-9-]+\.(jpg|png|webp|pdf)$/.test(filename)) {
+  if (!/^[a-zA-Z0-9-]+\.(jpg|png|webp|pdf|mp4|webm|mov|mkv|ogv)$/.test(filename)) {
     return null;
   }
   const resolved = path.resolve(UPLOAD_DIR, filename);

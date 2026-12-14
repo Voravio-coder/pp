@@ -31,12 +31,14 @@ export function SplashScreen({
           src={emblemUrl}
           alt={orgName}
           referrerPolicy="no-referrer"
-          className="w-16 h-16 rounded-xl object-cover border border-[#E4E2DC] shadow-xs"
+          className="w-24 h-24 rounded-full object-cover border border-[#E4E2DC] shadow-sm bg-white"
         />
         <h1 className="font-display text-xl font-bold text-[#182026] mt-4 tracking-tight">
-          SaktiTaruna
+          {orgName || 'Kumpulan Remaja'}
         </h1>
-        <p className="text-xs text-[#5C6770] mt-1">{orgName}</p>
+        <p className="text-xs text-[#5C6770] mt-1">
+          RT 11 / RW 12 · Taman Edelweiss, Satria Jaya, Kab. Bekasi
+        </p>
         <div className="w-40 h-0.5 bg-[#E4E2DC] rounded-full overflow-hidden mt-5">
           <div className="h-full bg-[#A91D22] animate-[splashBar_800ms_ease-out_forwards]" />
         </div>

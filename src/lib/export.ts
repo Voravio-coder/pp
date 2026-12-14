@@ -9,6 +9,7 @@ export function formatRupiah(amount: number): string {
 
 export function formatDateId(dateStr: string | Date | null | undefined): string {
   if (!dateStr) return '-';
+  if (typeof dateStr !== 'string' && !(dateStr instanceof Date)) return '-';
   const d = typeof dateStr === 'string' ? new Date(dateStr.length === 10 ? `${dateStr}T00:00:00` : dateStr) : dateStr;
   if (Number.isNaN(d.getTime())) return String(dateStr);
   return new Intl.DateTimeFormat('id-ID', {
@@ -20,6 +21,7 @@ export function formatDateId(dateStr: string | Date | null | undefined): string 
 
 export function formatDateTimeId(dateStr: string | Date | null | undefined): string {
   if (!dateStr) return '-';
+  if (typeof dateStr !== 'string' && !(dateStr instanceof Date)) return '-';
   const d = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;
   if (Number.isNaN(d.getTime())) return String(dateStr);
   return new Intl.DateTimeFormat('id-ID', {

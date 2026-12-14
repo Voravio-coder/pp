@@ -28,7 +28,7 @@ export function GoogleSheetsSyncBar({
   syncError,
   onSynced,
 }: GoogleSheetsSyncBarProps) {
-  const { orgConfig, sheetsConnected, connectGoogleSheets, markSheetsDisconnected, refreshSession } =
+  const { can, orgConfig, sheetsConnected, connectGoogleSheets, markSheetsDisconnected, refreshSession } =
     useAuth();
   const { showToast } = useToast();
 
@@ -92,7 +92,7 @@ export function GoogleSheetsSyncBar({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-xs font-semibold text-[#182026]">
-                Google Sheets: KARANG TARUNA — FINANCIAL RECORDS
+                Google Sheets: KUMPULAN REMAJA RT 11 RW 12 — FINANCIAL RECORDS
               </p>
               <StatusText
                 tone={
@@ -132,29 +132,30 @@ export function GoogleSheetsSyncBar({
             </a>
           )}
 
-          {!sheetsConnected ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              loading={syncing}
-              onClick={handleConnectAndAskSync}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Hubungkan & Sinkronkan Sheets
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              loading={syncing}
-              onClick={() => setConfirmOpen(true)}
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Sinkronkan Sekarang
-            </Button>
-          )}
+          {can('finance:write') &&
+            (!sheetsConnected ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={syncing}
+                onClick={handleConnectAndAskSync}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Hubungkan & Sinkronkan Sheets
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={syncing}
+                onClick={() => setConfirmOpen(true)}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Sinkronkan Sekarang
+              </Button>
+            ))}
         </div>
       </div>
 
@@ -177,8 +178,8 @@ export function GoogleSheetsSyncBar({
         title="Konfirmasi Sinkronisasi Google Sheets"
         message={
           activityId && activityTitle
-            ? `Perbarui spreadsheet "KARANG TARUNA — FINANCIAL RECORDS" pada worksheet "Ringkasan Organisasi", "Semua Transaksi", dan worksheet khusus agenda "${activityTitle}" sesuai catatan terbaru di database?`
-            : 'Perbarui seluruh worksheet pada spreadsheet "KARANG TARUNA — FINANCIAL RECORDS" (Ringkasan Organisasi, Semua Transaksi, dan seluruh worksheet agenda) dengan data terbaru dari database?'
+            ? `Perbarui spreadsheet "KUMPULAN REMAJA RT 11 RW 12 — FINANCIAL RECORDS" pada worksheet "Ringkasan Organisasi", "Semua Transaksi", dan worksheet khusus agenda "${activityTitle}" sesuai catatan terbaru di database?`
+            : 'Perbarui seluruh worksheet pada spreadsheet "KUMPULAN REMAJA RT 11 RW 12 — FINANCIAL RECORDS" (Ringkasan Organisasi, Semua Transaksi, dan seluruh worksheet agenda) dengan data terbaru dari database?'
         }
       />
     </>

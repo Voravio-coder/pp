@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  BarChart3,
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileSpreadsheet,
   FileText,
@@ -9,8 +12,10 @@ import {
   Lock,
   Plus,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
+import { DonutChart, GroupedMonthlyBarChart, CHART_PALETTE } from '../components/FinanceCharts';
 import { GoogleSheetsSyncBar } from '../components/GoogleSheetsSyncBar';
 import {
   Button,
@@ -47,8 +52,49 @@ interface KasGroupItem {
   activityId: number | null;
   activityTitle: string | null;
   activityStatus: string | null;
+  approvedAmount: number;
+  pendingAmount: number;
   totalAmount: number;
   txCount: number;
+}
+
+interface CategoryBreakdownItem {
+  category: string;
+  approvedAmount: number;
+  pendingAmount: number;
+  totalAmount: number;
+  txCount: number;
+}
+
+interface AgendaSummaryItem {
+  activityId: number;
+  title: string;
+  category: string;
+  status: string;
+  startAt: string;
+  budgetPlanned: number;
+  approvedIncome: number;
+  pendingIncome: number;
+  totalIncome: number;
+  approvedExpense: number;
+  pendingExpense: number;
+  totalExpense: number;
+  remainingBalance: number;
+  totalParticipants: number;
+  lunasCount: number;
+  sebagianCount: number;
+  belumBayarCount: number;
+  paidNames: string[];
+  partialNames: string[];
+  unpaidNames: string[];
+  participants: Array<{
+    id: number;
+    name: string;
+    target: number;
+    paid: number;
+    pendingPaid: number;
+    paymentStatus: 'lunas' | 'sebagian' | 'belum_bayar' | 'dibatalkan';
+  }>;
 }
 
 interface FinanceSummary {
@@ -57,10 +103,25 @@ interface FinanceSummary {
   totalExpense: number;
   pendingIncome: number;
   pendingExpense: number;
+  totalRecordedIncome: number;
+  totalRecordedExpense: number;
+  projectedBalance: number;
   pendingCount: number;
   incomeGroups: KasGroupItem[];
   expenseGroups: KasGroupItem[];
-  monthlyRecap: Array<{ month: string; income: number; expense: number }>;
+  incomeByCategory: CategoryBreakdownItem[];
+  expenseByCategory: CategoryBreakdownItem[];
+  paymentMethodBreakdown: Array<{ method: string; income: number; expense: number; count: number }>;
+  agendaSummaries: AgendaSummaryItem[];
+  monthlyRecap: Array<{
+    month: string;
+    income: number;
+    expense: number;
+    approvedIncome?: number;
+    approvedExpense?: number;
+    pendingIncome?: number;
+    pendingExpense?: number;
+  }>;
 }
 
 interface TransactionRow {
@@ -110,7 +171,7 @@ export function FinanceModule({
   const { can, orgConfig, user } = useAuth();
   const { showToast } = useToast();
 
-  const [tab, setTab] = useState<'groups' | 'ledger' | 'recap'>('groups');
+  const [tab, setTab] = useState<'analytics' | 'groups' | 'ledger' | 'recap'>('analytics');
   const [summary, setSummary] = useState<FinanceSummary | null>(null);
   const [transactions, setTransactions] = useState<TransactionRow[]>([]);
   const [activitiesList, setActivitiesList] = useState<Array<{ id: number; title: string }>>([]);
@@ -124,6 +185,7 @@ export function FinanceModule({
   const [activityFilter, setActivityFilter] = useState('semua');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [expandedAgendaIds, setExpandedAgendaIds] = useState<Record<number, boolean>>({});
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -148,7 +210,6 @@ export function FinanceModule({
   const [rejectReason, setRejectReason] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<TransactionRow | null>(null);
 
-  // Correction modal directly from Uang Kas
   const [correctTx, setCorrectTx] = useState<TransactionRow | null>(null);
   const [correctAmount, setCorrectAmount] = useState('');
   const [correctDate, setCorrectDate] = useState('');
@@ -250,9 +311,14 @@ export function FinanceModule({
           idempotencyKey: form.idempotencyKey || undefined,
         }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { error?: string; orgDeficitWarning?: boolean };
       if (!res.ok) throw new Error(json.error || 'Gagal menyimpan transaksi.');
-      showToast('Transaksi kas tercatat', 'success');
+      showToast(
+        json.orgDeficitWarning
+          ? 'Transaksi tercatat. Catatan: pengeluaran melebihi saldo kas saat ini (defisit sementara).'
+          : 'Transaksi kas tercatat',
+        json.orgDeficitWarning ? 'info' : 'success',
+      );
       setFormOpen(false);
       await tryBackgroundSync();
       await loadFinance();
@@ -269,11 +335,15 @@ export function FinanceModule({
         method: 'PATCH',
         body: JSON.stringify({ decision, rejectionReason: reason }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { error?: string; orgDeficitWarning?: boolean };
       if (!res.ok) throw new Error(json.error || 'Gagal memproses persetujuan.');
       showToast(
-        decision === 'disetujui' ? `Transaksi ${tx.txCode} disetujui` : `Transaksi ${tx.txCode} ditolak`,
-        'success',
+        decision === 'disetujui'
+          ? json.orgDeficitWarning
+            ? `Transaksi ${tx.txCode} disetujui (catatan: kas mengalami defisit sementara)`
+            : `Transaksi ${tx.txCode} disetujui`
+          : `Transaksi ${tx.txCode} ditolak`,
+        decision === 'disetujui' && json.orgDeficitWarning ? 'info' : 'success',
       );
       setRejectTarget(null);
       setRejectReason('');
@@ -334,7 +404,7 @@ export function FinanceModule({
       subtitle: 'Berdasarkan satu sumber transaksi terverifikasi (Umum & Agenda)',
       summaryLines: [
         `Saldo Kas Disetujui: ${formatRupiah(summary.balance)}`,
-        `Total Pemasukan: ${formatRupiah(summary.totalIncome)}   |   Total Pengeluaran: ${formatRupiah(summary.totalExpense)}`,
+        `Total Pemasukan Tercatat: ${formatRupiah(summary.totalRecordedIncome)}   |   Total Pengeluaran Tercatat: ${formatRupiah(summary.totalRecordedExpense)}`,
       ],
       columns: ['Kode', 'Tanggal', 'Jenis', 'Kategori / Agenda', 'Sumber / Tujuan', 'Nominal', 'Status'],
       rows: transactions.map((t) => [
@@ -346,7 +416,7 @@ export function FinanceModule({
         formatRupiah(t.amount),
         t.status.toUpperCase(),
       ]),
-      filename: 'laporan-kas-karang-taruna',
+      filename: 'laporan-kas-kumpulan-remaja',
     });
   }
 
@@ -378,7 +448,7 @@ export function FinanceModule({
         t.amount,
         t.status,
       ]),
-      filename: 'laporan-kas-karang-taruna',
+      filename: 'laporan-kas-kumpulan-remaja',
     });
   }
 
@@ -394,6 +464,50 @@ export function FinanceModule({
     setTab('ledger');
   }
 
+  const cashFlowSlices = useMemo(() => {
+    if (!summary) return [];
+    return [
+      {
+        label: 'Total Pemasukan',
+        value: summary.totalRecordedIncome,
+        approvedValue: summary.totalIncome,
+        pendingValue: summary.pendingIncome,
+        color: '#15803D',
+      },
+      {
+        label: 'Total Pengeluaran',
+        value: summary.totalRecordedExpense,
+        approvedValue: summary.totalExpense,
+        pendingValue: summary.pendingExpense,
+        color: '#B91C1C',
+      },
+    ];
+  }, [summary]);
+
+  const expenseCategorySlices = useMemo(() => {
+    if (!summary) return [];
+    return summary.expenseByCategory.map((c, idx) => ({
+      label: c.category,
+      value: c.totalAmount,
+      approvedValue: c.approvedAmount,
+      pendingValue: c.pendingAmount,
+      count: c.txCount,
+      color: CHART_PALETTE[(idx + 1) % CHART_PALETTE.length],
+    }));
+  }, [summary]);
+
+  const incomeCategorySlices = useMemo(() => {
+    if (!summary) return [];
+    return summary.incomeByCategory.map((c, idx) => ({
+      label: c.category,
+      value: c.totalAmount,
+      approvedValue: c.approvedAmount,
+      pendingValue: c.pendingAmount,
+      count: c.txCount,
+      color: CHART_PALETTE[idx % CHART_PALETTE.length],
+    }));
+  }, [summary]);
+
   return (
     <div className="space-y-5">
       {/* Live Treasury Summary Strip */}
@@ -404,35 +518,49 @@ export function FinanceModule({
             <p className="font-mono tabular-nums text-2xl font-bold mt-2">
               {formatRupiah(summary.balance)}
             </p>
-            <p className="text-[11px] text-white/70 mt-1">
-              Mencakup kas umum & seluruh transaksi agenda
+            <p className="text-[11px] text-white/75 mt-1 font-mono tabular-nums">
+              {summary.pendingIncome > 0 || summary.pendingExpense > 0
+                ? `Proyeksi dgn tertunda: ${formatRupiah(summary.projectedBalance)}`
+                : 'Mencakup kas umum & seluruh agenda'}
             </p>
           </div>
           <div className="bg-white border border-[#E4E2DC] rounded-lg p-5">
-            <p className="text-xs text-[#5C6770]">Total Pemasukan Disetujui</p>
+            <p className="text-xs text-[#5C6770]">Total Pemasukan Tercatat</p>
             <p className="font-mono tabular-nums text-xl font-bold text-[#15803D] mt-2">
-              +{formatRupiah(summary.totalIncome)}
+              +{formatRupiah(summary.totalRecordedIncome)}
             </p>
-            <p className="text-[11px] text-[#5C6770] mt-1">
-              Tertunda: {formatRupiah(summary.pendingIncome)}
+            <p className="text-[11px] text-[#5C6770] mt-1 font-mono tabular-nums">
+              Disetujui {formatRupiah(summary.totalIncome)} · Menunggu {formatRupiah(summary.pendingIncome)}
             </p>
           </div>
           <div className="bg-white border border-[#E4E2DC] rounded-lg p-5">
-            <p className="text-xs text-[#5C6770]">Total Pengeluaran Disetujui</p>
+            <p className="text-xs text-[#5C6770]">Total Pengeluaran Tercatat</p>
             <p className="font-mono tabular-nums text-xl font-bold text-[#B91C1C] mt-2">
-              -{formatRupiah(summary.totalExpense)}
+              -{formatRupiah(summary.totalRecordedExpense)}
             </p>
-            <p className="text-[11px] text-[#5C6770] mt-1">
-              Tertunda: {formatRupiah(summary.pendingExpense)}
+            <p className="text-[11px] text-[#5C6770] mt-1 font-mono tabular-nums">
+              Disetujui {formatRupiah(summary.totalExpense)} · Menunggu {formatRupiah(summary.pendingExpense)}
             </p>
           </div>
-          <div className="bg-white border border-[#E4E2DC] rounded-lg p-5">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter(summary.pendingCount > 0 ? 'menunggu' : 'semua');
+              setPage(1);
+              setTab('ledger');
+            }}
+            className="bg-white border border-[#E4E2DC] rounded-lg p-5 text-left hover:border-[#182026] transition-colors cursor-pointer"
+          >
             <p className="text-xs text-[#5C6770]">Antrean Verifikasi</p>
             <p className="font-mono tabular-nums text-2xl font-bold text-[#182026] mt-2">
               {summary.pendingCount}
             </p>
-            <p className="text-[11px] text-[#5C6770] mt-1">Transaksi menunggu persetujuan</p>
-          </div>
+            <p className="text-[11px] text-[#A91D22] font-medium mt-1">
+              {summary.pendingCount > 0
+                ? 'Klik untuk meninjau transaksi tertunda →'
+                : 'Semua transaksi terverifikasi'}
+            </p>
+          </button>
         </section>
       )}
 
@@ -444,7 +572,8 @@ export function FinanceModule({
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <Tabs
             items={[
-              { id: 'groups', label: 'Kelompok Kas & Agenda' },
+              { id: 'analytics', label: 'Analitik & Grafik' },
+              { id: 'groups', label: 'Kas Agenda & Kelompok' },
               { id: 'ledger', label: 'Riwayat Transaksi' },
               { id: 'recap', label: 'Rekap Bulanan' },
             ]}
@@ -547,148 +676,495 @@ export function FinanceModule({
         <LoadingState rows={6} />
       ) : error ? (
         <ErrorState message={error} onRetry={loadFinance} />
-      ) : tab === 'groups' && summary ? (
-        /* ==================== GROUPED VIEW: PEMASUKAN & PENGELUARAN ==================== */
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Pemasukan Group */}
-          <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E4E2DC] flex items-center justify-between bg-[#FAF9F6]">
-              <div>
-                <h3 className="font-display text-base font-bold text-[#182026]">Kelompok Pemasukan</h3>
-                <p className="text-xs text-[#5C6770]">
-                  Klik kelompok agenda untuk membuka detail patungan & keuangan agenda
-                </p>
-              </div>
-              <span className="font-mono tabular-nums text-sm font-bold text-[#15803D]">
-                +{formatRupiah(summary.totalIncome)}
-              </span>
+      ) : tab === 'analytics' && summary ? (
+        /* ==================== TAB 1: ANALITIK & GRAFIK VISUAL ==================== */
+        <div className="space-y-5">
+          {/* Interactive Bar Chart + Cash Flow Ratio Donut */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-7">
+              <GroupedMonthlyBarChart
+                title="Grafik Arus Kas Bulanan (Pemasukan vs Pengeluaran)"
+                subtitle="Klik atau arahkan kursor pada bulan untuk melihat rincian pemasukan, pengeluaran, dan selisih."
+                data={summary.monthlyRecap}
+                emptyText="Belum ada transaksi tercatat untuk grafik bulanan."
+              />
             </div>
-            {summary.incomeGroups.length === 0 ? (
-              <div className="p-6 text-xs text-[#5C6770]">Belum ada pemasukan disetujui.</div>
-            ) : (
-              <div className="divide-y divide-[#E4E2DC]">
-                {summary.incomeGroups.map((g) => (
-                  <button
-                    key={g.key}
-                    type="button"
-                    onClick={() => handleGroupClick(g, 'pemasukan')}
-                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-[#182026] truncate">{g.label}</p>
-                        {g.activityId && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A91D22]">
-                            Detail Agenda
-                            <ArrowUpRight className="w-3 h-3" />
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-[#5C6770] mt-0.5 font-mono">
-                        {g.txCount} transaksi disetujui
-                        {g.activityStatus ? ` · Status: ${g.activityStatus}` : ''}
-                      </p>
-                    </div>
-                    <span className="font-mono tabular-nums text-sm font-bold text-[#15803D] shrink-0">
-                      +{formatRupiah(g.totalAmount)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="lg:col-span-5">
+              <DonutChart
+                title="Rasio Pemasukan vs Pengeluaran"
+                subtitle="Mencakup transaksi disetujui dan menunggu persetujuan"
+                slices={cashFlowSlices}
+                centerLabel="Total Arus"
+                emptyText="Catat pemasukan atau pengeluaran untuk melihat rasio kas."
+              />
+            </div>
           </div>
 
-          {/* Pengeluaran Group */}
-          <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E4E2DC] flex items-center justify-between bg-[#FAF9F6]">
-              <div>
-                <h3 className="font-display text-base font-bold text-[#182026]">Kelompok Pengeluaran</h3>
-                <p className="text-xs text-[#5C6770]">
-                  Operasional organisasi maupun pengeluaran per agenda kegiatan
-                </p>
+          {/* Two Category Breakdown Donuts (Income & Expense) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <DonutChart
+              title="Komposisi Pengeluaran per Kategori"
+              subtitle="Seluruh pos pengeluaran organisasi & agenda kegiatan"
+              slices={expenseCategorySlices}
+              centerLabel="Pengeluaran"
+              emptyText="Belum ada pengeluaran yang tercatat."
+            />
+            <DonutChart
+              title="Komposisi Pemasukan per Sumber"
+              subtitle="Iuran, sponsor, donasi, dan patungan agenda kegiatan"
+              slices={incomeCategorySlices}
+              centerLabel="Pemasukan"
+              emptyText="Belum ada pemasukan yang tercatat."
+            />
+          </div>
+
+          {/* Payment Methods & Quick Agenda Summary Strip */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-4 bg-white border border-[#E4E2DC] rounded-lg p-5 space-y-3">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-[#1E3A34]" />
+                <h3 className="font-display text-sm md:text-base font-bold text-[#182026]">
+                  Metode Pembayaran
+                </h3>
               </div>
-              <span className="font-mono tabular-nums text-sm font-bold text-[#B91C1C]">
-                -{formatRupiah(summary.totalExpense)}
-              </span>
+              {summary.paymentMethodBreakdown.length === 0 ? (
+                <p className="text-xs text-[#5C6770] py-4">Belum ada data metode pembayaran.</p>
+              ) : (
+                <div className="divide-y divide-[#E4E2DC]">
+                  {summary.paymentMethodBreakdown.map((pm) => (
+                    <div key={pm.method} className="py-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <p className="font-semibold text-[#182026]">{pm.method}</p>
+                        <p className="text-[11px] text-[#5C6770] font-mono">{pm.count} transaksi</p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        {pm.income > 0 && <p className="text-[#15803D]">+{formatRupiah(pm.income)}</p>}
+                        {pm.expense > 0 && <p className="text-[#B91C1C]">-{formatRupiah(pm.expense)}</p>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-            {summary.expenseGroups.length === 0 ? (
-              <div className="p-6 text-xs text-[#5C6770]">Belum ada pengeluaran disetujui.</div>
-            ) : (
-              <div className="divide-y divide-[#E4E2DC]">
-                {summary.expenseGroups.map((g) => (
-                  <button
-                    key={g.key}
-                    type="button"
-                    onClick={() => handleGroupClick(g, 'pengeluaran')}
-                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-[#182026] truncate">{g.label}</p>
-                        {g.activityId && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A91D22]">
-                            Detail Agenda
-                            <ArrowUpRight className="w-3 h-3" />
-                          </span>
+
+            <div className="lg:col-span-8 bg-white border border-[#E4E2DC] rounded-lg p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm md:text-base font-bold text-[#182026]">
+                    Ringkasan Keuangan & Patungan Agenda
+                  </h3>
+                  <p className="text-xs text-[#5C6770]">
+                    Pantau dana terkumpul, terpakai, dan siapa saja peserta yang sudah membayar
+                  </p>
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={() => setTab('groups')}>
+                  Lihat Semua Detail
+                </Button>
+              </div>
+              {summary.agendaSummaries.length === 0 ? (
+                <p className="text-xs text-[#5C6770] py-4">
+                  Belum ada agenda kegiatan terdaftar. Buat agenda di menu Kegiatan untuk memantau patungan dan pengeluaran.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {summary.agendaSummaries.slice(0, 4).map((ag) => (
+                    <div
+                      key={ag.activityId}
+                      className="border border-[#E4E2DC] rounded-lg p-3.5 bg-[#FAF9F6] space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-[#182026]">{ag.title}</p>
+                          <p className="text-[11px] text-[#5C6770]">
+                            {ag.category} · {ag.totalParticipants} peserta ({ag.lunasCount} Lunas ·{' '}
+                            {ag.sebagianCount} Sebagian · {ag.belumBayarCount} Belum)
+                          </p>
+                        </div>
+                        {onOpenAgendaDetail && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onOpenAgendaDetail(ag.activityId)}
+                          >
+                            Buka Agenda
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </Button>
                         )}
                       </div>
-                      <p className="text-xs text-[#5C6770] mt-0.5 font-mono">
-                        {g.txCount} transaksi disetujui
-                        {g.activityStatus ? ` · Status: ${g.activityStatus}` : ''}
-                      </p>
+                      <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums pt-1">
+                        <div>
+                          <span className="text-[11px] text-[#5C6770] font-sans block">Terkumpul</span>
+                          <span className="font-bold text-[#15803D]">+{formatRupiah(ag.totalIncome)}</span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-[#5C6770] font-sans block">Terpakai</span>
+                          <span className="font-bold text-[#B91C1C]">-{formatRupiah(ag.totalExpense)}</span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-[#5C6770] font-sans block">Sisa Dana</span>
+                          <span
+                            className={`font-bold ${
+                              ag.remainingBalance < 0 ? 'text-[#B91C1C]' : 'text-[#182026]'
+                            }`}
+                          >
+                            {formatRupiah(ag.remainingBalance)}
+                          </span>
+                        </div>
+                      </div>
+                      {ag.paidNames.length > 0 && (
+                        <p className="text-[11px] text-[#15803D]">
+                          <strong>Sudah Lunas:</strong> {ag.paidNames.join(', ')}
+                        </p>
+                      )}
                     </div>
-                    <span className="font-mono tabular-nums text-sm font-bold text-[#B91C1C] shrink-0">
-                      -{formatRupiah(g.totalAmount)}
-                    </span>
-                  </button>
-                ))}
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : tab === 'groups' && summary ? (
+        /* ==================== TAB 2: KAS AGENDA, PESERTA & KELOMPOK ==================== */
+        <div className="space-y-6">
+          {/* Agenda Cash & Participant Payment Breakdown */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#182026]">
+                  Rincian Kas Agenda & Daftar Peserta yang Sudah Bayar
+                </h3>
+                <p className="text-xs text-[#5C6770]">
+                  Lihat rincian dana terkumpul, terpakai, serta nama peserta Lunas, Sebagian, dan Belum Bayar.
+                </p>
+              </div>
+            </div>
+
+            {summary.agendaSummaries.length === 0 ? (
+              <div className="bg-white border border-[#E4E2DC] rounded-lg p-6 text-xs text-[#5C6770]">
+                Belum ada agenda kegiatan. Buat agenda pada menu Kegiatan agar kas dan patungan tercatat otomatis di sini.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {summary.agendaSummaries.map((ag) => {
+                  const isExpanded = Boolean(expandedAgendaIds[ag.activityId]);
+                  const pct =
+                    ag.budgetPlanned > 0
+                      ? Math.min(100, Math.round((ag.totalIncome / ag.budgetPlanned) * 100))
+                      : 0;
+                  return (
+                    <div
+                      key={ag.activityId}
+                      className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden flex flex-col"
+                    >
+                      <div className="p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="font-display text-sm font-bold text-[#182026]">{ag.title}</h4>
+                              <StatusText tone={ag.status === 'selesai' ? 'success' : 'info'}>
+                                {ag.status.replace(/_/g, ' ')}
+                              </StatusText>
+                            </div>
+                            <p className="text-xs text-[#5C6770] mt-0.5">
+                              {ag.category} · Target {formatRupiah(ag.budgetPlanned)} ({pct}%)
+                            </p>
+                          </div>
+                          {onOpenAgendaDetail && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => onOpenAgendaDetail(ag.activityId)}
+                            >
+                              Kelola
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
+                        </div>
+
+                        <div className="w-full h-2 bg-[#EFECE5] rounded-full overflow-hidden">
+                          <div className="h-full bg-[#1E3A34]" style={{ width: `${pct}%` }} />
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-3 p-3 rounded-md bg-[#FAF9F6] border border-[#E4E2DC] text-xs font-mono tabular-nums">
+                          <div>
+                            <span className="text-[11px] text-[#5C6770] font-sans block">Terkumpul</span>
+                            <span className="font-bold text-[#15803D]">+{formatRupiah(ag.totalIncome)}</span>
+                          </div>
+                          <div>
+                            <span className="text-[11px] text-[#5C6770] font-sans block">Terpakai</span>
+                            <span className="font-bold text-[#B91C1C]">-{formatRupiah(ag.totalExpense)}</span>
+                          </div>
+                          <div>
+                            <span className="text-[11px] text-[#5C6770] font-sans block">Sisa Dana</span>
+                            <span
+                              className={`font-bold ${
+                                ag.remainingBalance < 0 ? 'text-[#B91C1C]' : 'text-[#182026]'
+                              }`}
+                            >
+                              {formatRupiah(ag.remainingBalance)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Participant Payment Status Summary */}
+                        <div className="pt-1 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0] font-semibold">
+                                Lunas: {ag.lunasCount}
+                              </span>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A] font-semibold">
+                                Sebagian: {ag.sebagianCount}
+                              </span>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F1EFE9] text-[#5C6770] border border-[#E4E2DC] font-semibold">
+                                Belum: {ag.belumBayarCount}
+                              </span>
+                            </div>
+                            {ag.participants.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedAgendaIds((prev) => ({
+                                    ...prev,
+                                    [ag.activityId]: !isExpanded,
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#A91D22] hover:underline cursor-pointer"
+                              >
+                                <Users className="w-3.5 h-3.5" />
+                                {isExpanded ? 'Tutup Daftar' : `Lihat ${ag.participants.length} Peserta`}
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+
+                          {!isExpanded && ag.participants.length > 0 && (
+                            <div className="text-xs text-[#5C6770] space-y-1">
+                              {ag.paidNames.length > 0 && (
+                                <p>
+                                  <strong className="text-[#15803D]">Sudah Bayar (Lunas):</strong>{' '}
+                                  {ag.paidNames.join(', ')}
+                                </p>
+                              )}
+                              {ag.partialNames.length > 0 && (
+                                <p>
+                                  <strong className="text-[#B45309]">Bayar Sebagian:</strong>{' '}
+                                  {ag.partialNames.join(', ')}
+                                </p>
+                              )}
+                              {ag.unpaidNames.length > 0 && (
+                                <p>
+                                  <strong className="text-[#5C6770]">Belum Bayar:</strong>{' '}
+                                  {ag.unpaidNames.join(', ')}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {isExpanded && ag.participants.length > 0 && (
+                            <div className="border border-[#E4E2DC] rounded-md divide-y divide-[#E4E2DC] max-h-60 overflow-y-auto">
+                              {ag.participants.map((p) => (
+                                <div
+                                  key={p.id}
+                                  className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div>
+                                    <p className="font-semibold text-[#182026]">{p.name}</p>
+                                    <p className="font-mono text-[11px] text-[#5C6770]">
+                                      Terbayar {formatRupiah(p.paid + p.pendingPaid)} / Target{' '}
+                                      {formatRupiah(p.target)}
+                                    </p>
+                                  </div>
+                                  <StatusText
+                                    tone={
+                                      p.paymentStatus === 'lunas'
+                                        ? 'success'
+                                        : p.paymentStatus === 'sebagian'
+                                          ? 'warning'
+                                          : 'neutral'
+                                    }
+                                  >
+                                    {p.paymentStatus === 'lunas'
+                                      ? 'Lunas'
+                                      : p.paymentStatus === 'sebagian'
+                                        ? 'Sebagian'
+                                        : 'Belum Bayar'}
+                                  </StatusText>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
+          </section>
+
+          {/* Grouped Income & Expense Breakdown Cards */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Pemasukan Group */}
+            <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E4E2DC] flex items-center justify-between bg-[#FAF9F6]">
+                <div>
+                  <h3 className="font-display text-base font-bold text-[#182026]">Kelompok Pemasukan</h3>
+                  <p className="text-xs text-[#5C6770]">
+                    Klik kelompok untuk membuka detail agenda atau daftar transaksi
+                  </p>
+                </div>
+                <span className="font-mono tabular-nums text-sm font-bold text-[#15803D]">
+                  +{formatRupiah(summary.totalRecordedIncome)}
+                </span>
+              </div>
+              {summary.incomeGroups.length === 0 ? (
+                <div className="p-6 text-xs text-[#5C6770]">Belum ada pemasukan tercatat.</div>
+              ) : (
+                <div className="divide-y divide-[#E4E2DC]">
+                  {summary.incomeGroups.map((g) => (
+                    <button
+                      key={g.key}
+                      type="button"
+                      onClick={() => handleGroupClick(g, 'pemasukan')}
+                      className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-semibold text-[#182026] truncate">{g.label}</p>
+                          {g.activityId && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A91D22]">
+                              Detail Agenda
+                              <ArrowUpRight className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#5C6770] mt-0.5 font-mono">
+                          {g.txCount} transaksi
+                          {g.pendingAmount > 0 ? ` · Menunggu ${formatRupiah(g.pendingAmount)}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono tabular-nums text-sm font-bold text-[#15803D] shrink-0">
+                        +{formatRupiah(g.totalAmount)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Pengeluaran Group */}
+            <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E4E2DC] flex items-center justify-between bg-[#FAF9F6]">
+                <div>
+                  <h3 className="font-display text-base font-bold text-[#182026]">Kelompok Pengeluaran</h3>
+                  <p className="text-xs text-[#5C6770]">
+                    Operasional organisasi maupun pengeluaran per agenda kegiatan
+                  </p>
+                </div>
+                <span className="font-mono tabular-nums text-sm font-bold text-[#B91C1C]">
+                  -{formatRupiah(summary.totalRecordedExpense)}
+                </span>
+              </div>
+              {summary.expenseGroups.length === 0 ? (
+                <div className="p-6 text-xs text-[#5C6770]">Belum ada pengeluaran tercatat.</div>
+              ) : (
+                <div className="divide-y divide-[#E4E2DC]">
+                  {summary.expenseGroups.map((g) => (
+                    <button
+                      key={g.key}
+                      type="button"
+                      onClick={() => handleGroupClick(g, 'pengeluaran')}
+                      className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-semibold text-[#182026] truncate">{g.label}</p>
+                          {g.activityId && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A91D22]">
+                              Detail Agenda
+                              <ArrowUpRight className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#5C6770] mt-0.5 font-mono">
+                          {g.txCount} transaksi
+                          {g.pendingAmount > 0 ? ` · Menunggu ${formatRupiah(g.pendingAmount)}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono tabular-nums text-sm font-bold text-[#B91C1C] shrink-0">
+                        -{formatRupiah(g.totalAmount)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       ) : tab === 'recap' && summary ? (
-        <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E4E2DC]">
-            <h3 className="font-display text-base font-semibold text-[#182026]">
-              Rekapitulasi Keuangan Bulanan (Disetujui)
-            </h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#E4E2DC] bg-[#FAF9F6] text-[11px] font-semibold text-[#5C6770]">
-                  <th className="py-3 px-4">Periode Bulan</th>
-                  <th className="py-3 px-4 text-right">Pemasukan</th>
-                  <th className="py-3 px-4 text-right">Pengeluaran</th>
-                  <th className="py-3 px-4 text-right">Surplus / Defisit</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E4E2DC] text-sm font-mono tabular-nums">
-                {summary.monthlyRecap.map((m) => {
-                  const net = m.income - m.expense;
-                  return (
-                    <tr key={m.month}>
-                      <td className="py-3 px-4 font-semibold text-[#182026]">{m.month}</td>
-                      <td className="py-3 px-4 text-right text-[#15803D]">+{formatRupiah(m.income)}</td>
-                      <td className="py-3 px-4 text-right text-[#B91C1C]">-{formatRupiah(m.expense)}</td>
-                      <td
-                        className={`py-3 px-4 text-right font-semibold ${
-                          net >= 0 ? 'text-[#182026]' : 'text-[#B91C1C]'
-                        }`}
-                      >
-                        {formatRupiah(net)}
-                      </td>
+        <div className="space-y-5">
+          <GroupedMonthlyBarChart
+            title="Visualisasi Rekapitulasi Bulanan"
+            subtitle="Perbandingan arus pemasukan dan pengeluaran per bulan"
+            data={summary.monthlyRecap}
+          />
+
+          <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E4E2DC]">
+              <h3 className="font-display text-base font-semibold text-[#182026]">
+                Tabel Rekapitulasi Keuangan Bulanan
+              </h3>
+            </div>
+            {summary.monthlyRecap.length === 0 ? (
+              <p className="p-6 text-xs text-[#5C6770]">Belum ada catatan transaksi bulanan.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#E4E2DC] bg-[#FAF9F6] text-[11px] font-semibold text-[#5C6770]">
+                      <th className="py-3 px-4">Periode Bulan</th>
+                      <th className="py-3 px-4 text-right">Pemasukan</th>
+                      <th className="py-3 px-4 text-right">Pengeluaran</th>
+                      <th className="py-3 px-4 text-right">Surplus / Defisit</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E2DC] text-sm font-mono tabular-nums">
+                    {summary.monthlyRecap.map((m) => {
+                      const net = m.income - m.expense;
+                      return (
+                        <tr key={m.month}>
+                          <td className="py-3 px-4 font-semibold text-[#182026]">{m.month}</td>
+                          <td className="py-3 px-4 text-right text-[#15803D]">+{formatRupiah(m.income)}</td>
+                          <td className="py-3 px-4 text-right text-[#B91C1C]">-{formatRupiah(m.expense)}</td>
+                          <td
+                            className={`py-3 px-4 text-right font-semibold ${
+                              net >= 0 ? 'text-[#182026]' : 'text-[#B91C1C]'
+                            }`}
+                          >
+                            {formatRupiah(net)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       ) : transactions.length === 0 ? (
         <EmptyState
           title="Belum ada transaksi yang sesuai"
           description="Catat pemasukan atau pengeluaran baru untuk mulai membukukan kas organisasi."
+          actionLabel={can('finance:write') ? 'Catat Transaksi Pertama' : undefined}
+          onAction={can('finance:write') ? openCreateModal : undefined}
         />
       ) : (
         <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
@@ -999,7 +1475,7 @@ export function FinanceModule({
               onChange={(e) => setForm({ ...form, sourceOrTarget: e.target.value })}
               placeholder={
                 form.type === 'pemasukan'
-                  ? 'Contoh: Iuran Anggota Bulan Desember'
+                  ? 'Contoh: Iuran Anggota Bulan Berjalan'
                   : 'Contoh: Pembelian Perlengkapan Kebersihan'
               }
             />

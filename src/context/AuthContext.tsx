@@ -59,10 +59,13 @@ interface AuthContextValue {
   orgConfig: OrgSettingsData;
   loginHistory: LoginHistoryRow[];
   sheetsConnected: boolean;
+  workspaceConnected: boolean;
   can: (perm: Permission) => boolean;
   refreshSession: () => Promise<void>;
   connectGoogleSheets: () => Promise<string>;
+  connectGoogleWorkspace: () => Promise<string>;
   markSheetsDisconnected: () => void;
+  markWorkspaceDisconnected: () => void;
   loginGoogle: () => Promise<void>;
   loginLocal: (email: string, password: string) => Promise<void>;
   registerLocal: (displayName: string, email: string, password: string) => Promise<void>;
@@ -70,13 +73,28 @@ interface AuthContextValue {
 }
 
 const DEFAULT_ORG: OrgSettingsData = {
-  orgName: 'Karang Taruna Bhakti Mandiri',
-  subUnit: 'Unit RW 05 Kelurahan Cempaka Baru',
-  city: 'Jakarta Pusat',
+  orgName: 'Kumpulan Remaja',
+  subUnit: 'RT 11 / RW 12 Perumahan Taman Edelweiss',
+  district: 'Desa Satria Jaya',
+  city: 'Kabupaten Bekasi',
   activePeriod: '2024–2027',
-  allowRegistration: true,
-  emblemUrl: '/src/assets/images/kt_emblem_logo_1797263663313.jpg',
+  address: 'Perumahan Taman Edelweiss RT 11 / RW 12, Desa Satria Jaya, Kabupaten Bekasi',
+  allowRegistration: false,
+  emblemUrl: '/src/assets/images/kr_emblem_logo_1797265879001.jpg',
 };
+
+const GUEST_READ_PERMISSIONS = new Set<Permission>([
+  'members:read',
+  'governance:read',
+  'activities:read',
+  'finance:read',
+  'inventory:read',
+  'letters:read',
+  'announcements:read',
+  'docs:read',
+  'calendar:read',
+  'reports:read',
+]);
 
 const AuthContext = createContext<AuthContextValue>({
   loading: true,
@@ -86,10 +104,13 @@ const AuthContext = createContext<AuthContextValue>({
   orgConfig: DEFAULT_ORG,
   loginHistory: [],
   sheetsConnected: false,
+  workspaceConnected: false,
   can: () => false,
   refreshSession: async () => {},
   connectGoogleSheets: async () => '',
+  connectGoogleWorkspace: async () => '',
   markSheetsDisconnected: () => {},
+  markWorkspaceDisconnected: () => {},
   loginGoogle: async () => {},
   loginLocal: async () => {},
   registerLocal: async () => {},
@@ -145,56 +166,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void loadPublicConfig();
-
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+    let active = true;
+    void (async () => {
       try {
-        if (fbUser) {
-          const idToken = await fbUser.getIdToken();
-          const res = await fetch('/api/auth/google-sync', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${idToken}`,
-              'X-Requested-With': 'SaktiTaruna',
-            },
-            credentials: 'include',
-          });
-          if (res.ok) {
-            await refreshSession();
-          } else {
-            setUser(null);
-          }
+        await loadPublicConfig();
+        const res = await fetch('/api/auth/me', {
+          headers: { 'X-Requested-With': 'SaktiTaruna' },
+          credentials: 'include',
+        });
+        if (!active) return;
+        if (res.ok) {
+          const data = (await res.json()) as {
+            user: UserProfile;
+            hasPassword: boolean;
+            permissions: Permission[];
+            orgSettings: OrgSettingsData | null;
+            loginHistory: LoginHistoryRow[];
+          };
+          setUser(data.user);
+          setHasPassword(data.hasPassword);
+          setPermissions(new Set(data.permissions));
+          if (data.orgSettings) setOrgConfig(data.orgSettings);
+          setLoginHistory(data.loginHistory ?? []);
         } else {
-          // Check if an HttpOnly cookie session is active
-          const res = await fetch('/api/auth/me', {
-            headers: { 'X-Requested-With': 'SaktiTaruna' },
-            credentials: 'include',
-          });
-          if (res.ok) {
-            const data = (await res.json()) as {
-              user: UserProfile;
-              hasPassword: boolean;
-              permissions: Permission[];
-              orgSettings: OrgSettingsData | null;
-              loginHistory: LoginHistoryRow[];
-            };
-            setUser(data.user);
-            setHasPassword(data.hasPassword);
-            setPermissions(new Set(data.permissions));
-            if (data.orgSettings) setOrgConfig(data.orgSettings);
-            setLoginHistory(data.loginHistory ?? []);
-          } else {
-            setUser(null);
-            setPermissions(new Set());
-          }
+          setUser(null);
+          setPermissions(new Set());
+        }
+      } catch {
+        if (active) {
+          setUser(null);
+          setPermissions(new Set());
         }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
+    })();
+
+    const unsub = onAuthStateChanged(auth, () => {
+      // Keep Firebase listener cleanup harmless when using officer local auth
     });
 
-    return () => unsub();
-  }, [loadPublicConfig, refreshSession]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [loadPublicConfig]);
 
   const connectGoogleSheets = useCallback(async () => {
     const token = await connectGoogleSheetsAccess();
@@ -209,6 +225,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loginGoogle = useCallback(async () => {
+    setMemorySessionToken(null);
     const result = await signInWithGoogle();
     setSheetsConnected(Boolean(getGoogleAccessToken()));
     const idToken = await result.user.getIdToken();
@@ -231,6 +248,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginLocal = useCallback(
     async (email: string, password: string) => {
+      if (auth.currentUser) {
+        await logOutFirebase();
+      }
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: {
@@ -285,7 +305,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPermissions(new Set());
   }, []);
 
-  const can = useCallback((perm: Permission) => permissions.has(perm), [permissions]);
+  const can = useCallback(
+    (perm: Permission) => (user ? permissions.has(perm) : GUEST_READ_PERMISSIONS.has(perm)),
+    [user, permissions],
+  );
 
   return (
     <AuthContext.Provider
@@ -297,10 +320,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         orgConfig,
         loginHistory,
         sheetsConnected,
+        workspaceConnected: sheetsConnected,
         can,
         refreshSession,
         connectGoogleSheets,
+        connectGoogleWorkspace: connectGoogleSheets,
         markSheetsDisconnected,
+        markWorkspaceDisconnected: markSheetsDisconnected,
         loginGoogle,
         loginLocal,
         registerLocal,

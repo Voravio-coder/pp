@@ -128,7 +128,7 @@ export function ActivitiesModule({
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [members, setMembers] = useState<MemberOpt[]>([]);
   const [divisions, setDivisions] = useState<DivisionOpt[]>([]);
-  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'calendar' | 'completed'>('list');
   const [statusFilter, setStatusFilter] = useState('semua');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -307,6 +307,10 @@ export function ActivitiesModule({
     );
   }
 
+  const activeActivities = activities.filter((a) => a.status !== 'selesai');
+  const completedActivities = activities.filter((a) => a.status === 'selesai');
+  const displayedActivities = viewMode === 'completed' ? completedActivities : activeActivities;
+
   return (
     <div className="space-y-5">
       <div className="bg-white border border-[#E4E2DC] rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -317,28 +321,33 @@ export function ActivitiesModule({
             placeholder="Cari nama agenda atau lokasi..."
             className="sm:w-68"
           />
-          <Select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="sm:w-52"
-            aria-label="Filter status agenda"
-          >
-            <option value="semua">Semua Status</option>
-            <option value="draft">Draft</option>
-            <option value="direncanakan">Direncanakan</option>
-            <option value="menunggu_persetujuan">Menunggu Persetujuan</option>
-            <option value="berlangsung">Berlangsung</option>
-            <option value="menunggu_penyelesaian_laporan">Menunggu Laporan</option>
-            <option value="selesai">Selesai</option>
-            <option value="dibatalkan">Dibatalkan</option>
-          </Select>
+          {viewMode !== 'completed' && (
+            <Select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="sm:w-52"
+              aria-label="Filter status agenda"
+            >
+              <option value="semua">Semua Status Aktif</option>
+              <option value="draft">Draft</option>
+              <option value="direncanakan">Direncanakan</option>
+              <option value="menunggu_persetujuan">Menunggu Persetujuan</option>
+              <option value="berlangsung">Berlangsung</option>
+              <option value="menunggu_penyelesaian_laporan">Menunggu Laporan</option>
+              <option value="dibatalkan">Dibatalkan</option>
+            </Select>
+          )}
           <Tabs
             items={[
-              { id: 'list', label: 'Daftar Agenda' },
-              { id: 'calendar', label: 'Jadwal' },
+              { id: 'list', label: 'Daftar Agenda', count: activeActivities.length },
+              { id: 'calendar', label: 'Jadwal', count: activeActivities.length },
+              { id: 'completed', label: 'Selesai', count: completedActivities.length },
             ]}
             active={viewMode}
-            onChange={setViewMode}
+            onChange={(nextMode) => {
+              setViewMode(nextMode);
+              if (nextMode === 'completed') setStatusFilter('semua');
+            }}
           />
         </div>
 
@@ -354,16 +363,20 @@ export function ActivitiesModule({
         <LoadingState rows={5} />
       ) : error ? (
         <ErrorState message={error} onRetry={loadData} />
-      ) : activities.length === 0 ? (
+      ) : displayedActivities.length === 0 ? (
         <EmptyState
-          title="Belum ada agenda pada filter ini"
-          description="Tambahkan agenda kegiatan baru beserta target dana dan nominal patungan peserta."
-          actionLabel={can('activities:write') ? 'Buat Agenda Baru' : undefined}
-          onAction={can('activities:write') ? openCreate : undefined}
+          title={viewMode === 'completed' ? 'Belum ada agenda yang selesai' : 'Belum ada agenda aktif'}
+          description={
+            viewMode === 'completed'
+              ? 'Agenda yang telah diselesaikan beserta laporan akhirnya akan tampil di tab Selesai.'
+              : 'Tambahkan agenda kegiatan baru beserta target dana, patungan peserta, dan album dokumentasinya.'
+          }
+          actionLabel={viewMode !== 'completed' && can('activities:write') ? 'Buat Agenda Baru' : undefined}
+          onAction={viewMode !== 'completed' && can('activities:write') ? openCreate : undefined}
         />
-      ) : viewMode === 'list' ? (
+      ) : viewMode === 'list' || viewMode === 'completed' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {activities.map((act) => {
+          {displayedActivities.map((act) => {
             const meta = STATUS_META[act.status] || { label: act.status, tone: 'neutral' };
             const pct =
               act.budgetPlanned > 0
@@ -458,7 +471,7 @@ export function ActivitiesModule({
                     <div className="flex items-center justify-between gap-2">
                       <Button type="button" variant="primary" size="sm" onClick={() => setActiveDetailId(act.id)}>
                         <Wallet className="w-3.5 h-3.5" />
-                        Kelola Agenda & Keuangan
+                        {can('activities:write') || can('finance:write') ? 'Kelola Agenda & Keuangan' : 'Lihat Detail & Keuangan'}
                       </Button>
                       {can('activities:write') && (
                         <div className="flex items-center gap-1">
@@ -489,7 +502,7 @@ export function ActivitiesModule({
         </div>
       ) : (
         <div className="bg-white border border-[#E4E2DC] rounded-lg divide-y divide-[#E4E2DC]">
-          {activities.map((act) => {
+          {displayedActivities.map((act) => {
             const meta = STATUS_META[act.status] || { label: act.status, tone: 'neutral' };
             return (
               <div
@@ -712,7 +725,7 @@ function AgendaFormContent({
           required
           value={form.location}
           onChange={(e) => setForm({ ...form, location: e.target.value })}
-          placeholder="Contoh: Halaman Balai Warga RW 05"
+          placeholder="Contoh: Lapangan Taman Edelweiss RT 11 / RW 12"
         />
       </FormField>
 

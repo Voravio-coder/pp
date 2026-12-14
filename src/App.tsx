@@ -1,6 +1,5 @@
-import { useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, useState } from 'react';
 import { AppShell, type NavRoute } from './components/AppShell';
-import { AuthScreen } from './components/AuthScreen';
 import { SplashScreen } from './components/SplashScreen';
 import { LoadingState, ToastProvider } from './components/ui';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -116,13 +115,13 @@ function SaktiTarunaWorkspace() {
           <DashboardModule onNavigate={handleNavigate} onUnreadCountChange={setUnreadCount} />
         );
       case 'settings':
-        return can('settings:manage') ? (
-          <OrgSettingsModule />
-        ) : (
-          <DashboardModule onNavigate={handleNavigate} onUnreadCountChange={setUnreadCount} />
-        );
+        return <OrgSettingsModule />;
       case 'profile':
-        return <ProfileModule />;
+        return user ? (
+          <ProfileModule />
+        ) : (
+          <OrgSettingsModule />
+        );
       default:
         return <DashboardModule onNavigate={handleNavigate} onUnreadCountChange={setUnreadCount} />;
     }
@@ -144,8 +143,6 @@ function SaktiTarunaWorkspace() {
             <LoadingState rows={4} />
           </div>
         </div>
-      ) : !user ? (
-        <AuthScreen />
       ) : (
         <AppShell activeRoute={route} onNavigate={handleNavigate} unreadCount={unreadCount}>
           {renderActiveModule()}
@@ -155,12 +152,53 @@ function SaktiTarunaWorkspace() {
   );
 }
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(err: Error) {
+    return { hasError: true, message: err?.message || 'Terjadi kesalahan antarmuka.' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('UI ErrorBoundary caught:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-[#E4E2DC] rounded-lg p-6 space-y-3 text-center">
+            <h1 className="font-display text-lg font-bold text-[#182026]">Gagal Memuat Halaman</h1>
+            <p className="text-xs text-[#5C6770]">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-md bg-[#A91D22] text-white text-xs font-semibold cursor-pointer"
+            >
+              Muat Ulang
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <SaktiTarunaWorkspace />
-      </AuthProvider>
-    </ToastProvider>
+    <AppErrorBoundary>
+      <ToastProvider>
+        <AuthProvider>
+          <SaktiTarunaWorkspace />
+        </AuthProvider>
+      </ToastProvider>
+    </AppErrorBoundary>
   );
 }

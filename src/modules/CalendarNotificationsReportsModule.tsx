@@ -26,10 +26,12 @@ import { useAuth } from '../context/AuthContext';
 import {
   exportTableToExcel,
   exportTableToPDF,
+  formatDateId,
   formatDateTimeId,
   formatRupiah,
 } from '../lib/export';
 import { authFetch } from '../lib/firebase';
+import { getJakartaToday } from '../shared/datetime';
 
 // ==================== CALENDAR MODULE ====================
 interface CalendarItem {
@@ -42,15 +44,18 @@ interface CalendarItem {
   endAt: string;
   location: string;
   description: string;
+  status?: string;
 }
 
 export function CalendarModule() {
   const { can } = useAuth();
   const { showToast } = useToast();
+  const todayIso = getJakartaToday();
 
   const [events, setEvents] = useState<CalendarItem[]>([]);
   const [view, setView] = useState<'bulanan' | 'mingguan' | 'harian'>('bulanan');
-  const [cursorDate, setCursorDate] = useState(() => new Date('2026-12-14T00:00:00'));
+  const [cursorDate, setCursorDate] = useState(() => new Date(`${todayIso}T00:00:00`));
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -59,9 +64,9 @@ export function CalendarModule() {
   const [form, setForm] = useState({
     title: '',
     eventType: 'rapat' as 'rapat' | 'agenda' | 'tenggat_administrasi',
-    startAt: '2026-12-21T19:00',
-    endAt: '2026-12-21T21:00',
-    location: 'Balai Warga RW 05',
+    startAt: `${todayIso}T19:00`,
+    endAt: `${todayIso}T21:00`,
+    location: 'Balai Warga RT 11 / RW 12 Taman Edelweiss',
     description: '',
   });
 
@@ -121,6 +126,12 @@ export function CalendarModule() {
     else if (view === 'mingguan') next.setDate(next.getDate() + delta * 7);
     else next.setDate(next.getDate() + delta);
     setCursorDate(next);
+    setSelectedDay(null);
+  }
+
+  function jumpToToday() {
+    setCursorDate(new Date(`${todayIso}T00:00:00`));
+    setSelectedDay(todayIso);
   }
 
   const year = cursorDate.getFullYear();
@@ -131,21 +142,33 @@ export function CalendarModule() {
   const firstDayOffset = (new Date(year, month, 1).getDay() + 6) % 7;
   const monthTitle = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(cursorDate);
 
-  const selectedDayIso = cursorDate.toISOString().slice(0, 10);
+  const cursorIso = `${year}-${String(month + 1).padStart(2, '0')}-${String(cursorDate.getDate()).padStart(2, '0')}`;
   const weekStart = new Date(cursorDate);
   weekStart.setDate(cursorDate.getDate() - ((cursorDate.getDay() + 6) % 7));
   const weekDays = Array.from({ length: 7 }).map((_, i) => {
     const d = new Date(weekStart);
     d.setDate(weekStart.getDate() + i);
-    return d.toISOString().slice(0, 10);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
 
   const filteredEvents = events.filter((ev) => {
     const dayStr = ev.startAt.slice(0, 10);
-    if (view === 'bulanan') return dayStr.startsWith(monthPrefix);
+    if (view === 'bulanan') {
+      if (selectedDay) return dayStr === selectedDay;
+      return dayStr.startsWith(monthPrefix);
+    }
     if (view === 'mingguan') return weekDays.includes(dayStr);
-    return dayStr === selectedDayIso;
+    return dayStr === cursorIso;
   });
+
+  function getEventPillClass(ev: CalendarItem) {
+    if (ev.source === 'activities') {
+      if (ev.status === 'selesai') return 'bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0] font-medium';
+      return 'bg-[#FEF2F2] text-[#A91D22] border border-[#FECACA] font-medium';
+    }
+    if (ev.source === 'inventory_loans') return 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]';
+    return 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]';
+  }
 
   return (
     <div className="space-y-5">
@@ -158,22 +181,40 @@ export function CalendarModule() {
               { id: 'harian', label: 'Harian' },
             ]}
             active={view}
-            onChange={setView}
+            onChange={(v) => {
+              setView(v);
+              setSelectedDay(null);
+            }}
           />
           <div className="flex items-center gap-1.5">
             <Button type="button" variant="outline" size="sm" onClick={() => shiftPeriod(-1)} aria-label="Periode sebelumnya">
               <ChevronLeft className="w-4 h-4" />
             </Button>
-            <span className="text-sm font-semibold text-[#182026] px-2 min-w-[140px] text-center">
-              {view === 'bulanan' ? monthTitle : selectedDayIso}
+            <span className="text-sm font-semibold text-[#182026] px-2 min-w-[140px] text-center capitalize">
+              {view === 'bulanan' ? monthTitle : formatDateId(cursorIso)}
             </span>
             <Button type="button" variant="outline" size="sm" onClick={() => shiftPeriod(1)} aria-label="Periode berikutnya">
               <ChevronRight className="w-4 h-4" />
             </Button>
+            <Button type="button" variant="outline" size="sm" onClick={jumpToToday}>
+              Hari Ini
+            </Button>
           </div>
         </div>
         {can('calendar:write') && (
-          <Button type="button" size="sm" onClick={() => setFormOpen(true)}>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              const baseDay = selectedDay || todayIso;
+              setForm((prev) => ({
+                ...prev,
+                startAt: `${baseDay}T19:00`,
+                endAt: `${baseDay}T21:00`,
+              }));
+              setFormOpen(true);
+            }}
+          >
             <Plus className="w-3.5 h-3.5" />
             Tambah Agenda
           </Button>
@@ -187,72 +228,148 @@ export function CalendarModule() {
       ) : (
         <div className="space-y-5">
           {view === 'bulanan' && (
-            <div className="hidden md:block bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
-              <div className="grid grid-cols-7 border-b border-[#E4E2DC] bg-[#FAF9F6] text-xs font-semibold text-[#5C6770]">
-                {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'].map((d) => (
-                  <div key={d} className="py-2.5 px-3 text-center">
-                    {d}
-                  </div>
-                ))}
+            <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
+              {/* Color Legend */}
+              <div className="px-4 py-2.5 border-b border-[#E4E2DC] bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5C6770]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#A91D22] inline-block" />
+                    Kegiatan Aktif
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#15803D] inline-block" />
+                    Kegiatan Selesai
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#1D4ED8] inline-block" />
+                    Rapat / Kalender
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#B45309] inline-block" />
+                    Peminjaman Aset
+                  </span>
+                </div>
+                {selectedDay && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDay(null)}
+                    className="font-semibold text-[#A91D22] hover:underline cursor-pointer"
+                  >
+                    Tampilkan Semua di Bulan {monthTitle}
+                  </button>
+                )}
               </div>
-              <div className="grid grid-cols-7 divide-x divide-y divide-[#E4E2DC]">
-                {Array.from({ length: firstDayOffset }).map((_, i) => (
-                  <div key={`empty-${i}`} className="min-h-[92px] bg-[#FAF9F6]" />
-                ))}
-                {Array.from({ length: daysInMonth }).map((_, idx) => {
-                  const dayNum = idx + 1;
-                  const dayIso = `${monthPrefix}-${String(dayNum).padStart(2, '0')}`;
-                  const dayEvents = events.filter((e) => e.startAt.slice(0, 10) === dayIso);
-                  return (
-                    <div key={dayIso} className="min-h-[92px] p-2 bg-white">
-                      <p className="font-mono text-xs font-semibold text-[#5C6770]">{dayNum}</p>
-                      <div className="mt-1 space-y-1">
-                        {dayEvents.slice(0, 2).map((ev) => (
-                          <div
-                            key={ev.uid}
-                            className={`px-1.5 py-1 rounded text-[11px] truncate ${
-                              ev.source === 'activities'
-                                ? 'bg-[#FEF2F2] text-[#A91D22] font-medium'
-                                : ev.source === 'inventory_loans'
-                                  ? 'bg-[#FFFBEB] text-[#B45309]'
-                                  : 'bg-[#EFF6FF] text-[#1D4ED8]'
-                            }`}
-                            title={`${ev.title} (${ev.location})`}
-                          >
-                            {ev.title}
-                          </div>
-                        ))}
-                        {dayEvents.length > 2 && (
-                          <p className="text-[10px] text-[#5C6770] font-mono">+{dayEvents.length - 2} lagi</p>
-                        )}
+
+              <div className="overflow-x-auto">
+                <div className="min-w-[600px]">
+                  <div className="grid grid-cols-7 border-b border-[#E4E2DC] bg-[#FAF9F6] text-xs font-semibold text-[#5C6770]">
+                    {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'].map((d) => (
+                      <div key={d} className="py-2.5 px-3 text-center">
+                        {d}
                       </div>
-                    </div>
-                  );
-                })}
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 divide-x divide-y divide-[#E4E2DC]">
+                    {Array.from({ length: firstDayOffset }).map((_, i) => (
+                      <div key={`empty-${i}`} className="min-h-[86px] bg-[#FAF9F6]" />
+                    ))}
+                    {Array.from({ length: daysInMonth }).map((_, idx) => {
+                      const dayNum = idx + 1;
+                      const dayIso = `${monthPrefix}-${String(dayNum).padStart(2, '0')}`;
+                      const dayEvents = events.filter((e) => e.startAt.slice(0, 10) === dayIso);
+                      const isToday = dayIso === todayIso;
+                      const isSelected = dayIso === selectedDay;
+
+                      return (
+                        <button
+                          key={dayIso}
+                          type="button"
+                          onClick={() => setSelectedDay(isSelected ? null : dayIso)}
+                          className={`min-h-[86px] p-2 text-left align-top transition-colors cursor-pointer flex flex-col justify-start ${
+                            isSelected
+                              ? 'bg-[#FEF2F2]/70 ring-1 ring-inset ring-[#A91D22]'
+                              : isToday
+                                ? 'bg-[#F0FDF4]/60'
+                                : 'bg-white hover:bg-[#FAF9F6]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between w-full">
+                            <span
+                              className={`font-mono text-xs font-semibold inline-flex items-center justify-center w-6 h-6 rounded-full ${
+                                isToday
+                                  ? 'bg-[#A91D22] text-white'
+                                  : isSelected
+                                    ? 'bg-[#182026] text-white'
+                                    : 'text-[#5C6770]'
+                              }`}
+                            >
+                              {dayNum}
+                            </span>
+                            {dayEvents.length > 0 && (
+                              <span className="font-mono text-[10px] text-[#5C6770]">
+                                {dayEvents.length}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 space-y-1 w-full">
+                            {dayEvents.slice(0, 2).map((ev) => (
+                              <div
+                                key={ev.uid}
+                                className={`px-1.5 py-0.5 rounded text-[10px] truncate ${getEventPillClass(ev)}`}
+                                title={`${ev.title} (${ev.location})`}
+                              >
+                                {ev.title}
+                              </div>
+                            ))}
+                            {dayEvents.length > 2 && (
+                              <p className="text-[10px] text-[#5C6770] font-mono">
+                                +{dayEvents.length - 2} agenda
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           )}
 
           <div className="bg-white border border-[#E4E2DC] rounded-lg">
-            <div className="px-5 py-3.5 border-b border-[#E4E2DC]">
+            <div className="px-5 py-3.5 border-b border-[#E4E2DC] flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#182026]">
-                Daftar Agenda Terintegrasi ({filteredEvents.length})
+                {selectedDay
+                  ? `Agenda Tanggal ${formatDateId(selectedDay)} (${filteredEvents.length})`
+                  : `Daftar Agenda Terintegrasi (${filteredEvents.length})`}
               </h3>
+              {selectedDay && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDay(null)}
+                  className="text-xs font-semibold text-[#A91D22] hover:underline cursor-pointer"
+                >
+                  Lihat Semua di {monthTitle}
+                </button>
+              )}
             </div>
             {filteredEvents.length === 0 ? (
               <p className="p-6 text-sm text-[#5C6770] text-center">
-                Tidak ada jadwal kegiatan, rapat, atau pengembalian inventaris pada rentang waktu ini.
+                Tidak ada jadwal kegiatan, rapat, atau pengembalian inventaris pada{' '}
+                {selectedDay ? `tanggal ${formatDateId(selectedDay)}` : 'rentang waktu ini'}.
               </p>
             ) : (
               <div className="divide-y divide-[#E4E2DC]">
                 {filteredEvents.map((ev) => (
-                  <div key={ev.uid} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div key={ev.uid} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#FAF9F6]">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <StatusText
                           tone={
                             ev.source === 'activities'
-                              ? 'danger'
+                              ? ev.status === 'selesai'
+                                ? 'success'
+                                : 'danger'
                               : ev.source === 'inventory_loans'
                                 ? 'warning'
                                 : 'info'
@@ -370,6 +487,7 @@ export function NotificationsModule({
 }: {
   onUnreadCountChange: (count: number) => void;
 }) {
+  const { user } = useAuth();
   const { showToast } = useToast();
   const [items, setItems] = useState<NotificationRow[]>([]);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
@@ -419,10 +537,12 @@ export function NotificationsModule({
           active={filter}
           onChange={setFilter}
         />
-        <Button type="button" variant="outline" size="sm" onClick={markAllRead}>
-          <CheckCheck className="w-3.5 h-3.5" />
-          Tandai Semua Dibaca
-        </Button>
+        {user && (
+          <Button type="button" variant="outline" size="sm" onClick={markAllRead}>
+            <CheckCheck className="w-3.5 h-3.5" />
+            Tandai Semua Dibaca
+          </Button>
+        )}
       </div>
 
       {loading ? (
@@ -453,7 +573,7 @@ export function NotificationsModule({
                 <p className="text-sm font-semibold text-[#182026] mt-1">{n.title}</p>
                 <p className="text-xs text-[#5C6770] mt-0.5">{n.message}</p>
               </div>
-              {!n.isRead && (
+              {user && !n.isRead && (
                 <Button type="button" variant="outline" size="sm" onClick={() => markRead(n.id)}>
                   Tandai Dibaca
                 </Button>
@@ -485,7 +605,12 @@ interface ReportOverview {
 
 export function ReportsModule() {
   const { can, orgConfig } = useAuth();
-  const [year, setYear] = useState('2026');
+  const currentYearNum = Number(getJakartaToday().slice(0, 4)) || 2026;
+  const yearOptions = Array.from(
+    new Set([String(currentYearNum + 1), String(currentYearNum), String(currentYearNum - 1), '2026', '2025', '2024']),
+  ).sort((a, b) => Number(b) - Number(a));
+
+  const [year, setYear] = useState(String(currentYearNum));
   const [data, setData] = useState<ReportOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -549,9 +674,11 @@ export function ReportsModule() {
         <div className="flex items-center gap-3">
           <span className="text-xs font-semibold text-[#5C6770]">Periode Tahun:</span>
           <Select value={year} onChange={(e) => setYear(e.target.value)} className="w-28">
-            <option value="2026">2026</option>
-            <option value="2025">2025</option>
-            <option value="2024">2024</option>
+            {yearOptions.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
           </Select>
         </div>
         {can('reports:export') && data && (
@@ -579,14 +706,18 @@ export function ReportsModule() {
               Statistik Keanggotaan per Bidang
             </h3>
             <div className="divide-y divide-[#E4E2DC]">
-              {data.membersByDivision.map((d) => (
-                <div key={d.divisionName} className="py-2.5 flex items-center justify-between text-sm">
-                  <span className="text-[#182026]">{d.divisionName}</span>
-                  <span className="font-mono tabular-nums text-xs font-semibold text-[#1E3A34]">
-                    {d.active} aktif / {d.total} total
-                  </span>
-                </div>
-              ))}
+              {data.membersByDivision.length === 0 ? (
+                <p className="text-xs text-[#5C6770] py-4">Belum ada data anggota terdaftar.</p>
+              ) : (
+                data.membersByDivision.map((d) => (
+                  <div key={d.divisionName} className="py-2.5 flex items-center justify-between text-sm">
+                    <span className="text-[#182026]">{d.divisionName}</span>
+                    <span className="font-mono tabular-nums text-xs font-semibold text-[#1E3A34]">
+                      {d.active} aktif / {d.total} total
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
           </section>
 
@@ -615,21 +746,25 @@ export function ReportsModule() {
               Rekap Keuangan per Kategori ({data.year})
             </h3>
             <div className="divide-y divide-[#E4E2DC]">
-              {data.financeByCategory.map((f, idx) => (
-                <div key={idx} className="py-2.5 flex items-center justify-between text-sm">
-                  <span className="text-[#182026]">
-                    {f.category} <span className="text-xs text-[#5C6770]">({f.type})</span>
-                  </span>
-                  <span
-                    className={`font-mono tabular-nums font-semibold ${
-                      f.type === 'pemasukan' ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                    }`}
-                  >
-                    {f.type === 'pemasukan' ? '+' : '-'}
-                    {formatRupiah(f.total)}
-                  </span>
-                </div>
-              ))}
+              {data.financeByCategory.length === 0 ? (
+                <p className="text-xs text-[#5C6770] py-4">Belum ada transaksi keuangan pada tahun ini.</p>
+              ) : (
+                data.financeByCategory.map((f, idx) => (
+                  <div key={idx} className="py-2.5 flex items-center justify-between text-sm">
+                    <span className="text-[#182026]">
+                      {f.category} <span className="text-xs text-[#5C6770]">({f.type})</span>
+                    </span>
+                    <span
+                      className={`font-mono tabular-nums font-semibold ${
+                        f.type === 'pemasukan' ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {f.type === 'pemasukan' ? '+' : '-'}
+                      {formatRupiah(f.total)}
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
           </section>
 
@@ -638,20 +773,28 @@ export function ReportsModule() {
               Inventaris & Administrasi Surat
             </h3>
             <div className="divide-y divide-[#E4E2DC]">
-              {data.inventoryConditions.map((i) => (
-                <div key={i.condition} className="py-2.5 flex items-center justify-between text-sm">
-                  <span className="capitalize text-[#182026]">Aset Kondisi {i.condition.replace('_', ' ')}</span>
-                  <span className="font-mono tabular-nums text-xs font-semibold">
-                    {i.itemCount} jenis · {i.totalUnits} unit
-                  </span>
-                </div>
-              ))}
-              {data.letterSummary.map((l) => (
-                <div key={l.direction} className="py-2.5 flex items-center justify-between text-sm">
-                  <span className="capitalize text-[#182026]">Surat {l.direction} ({data.year})</span>
-                  <span className="font-mono tabular-nums text-xs font-semibold">{l.count} surat</span>
-                </div>
-              ))}
+              {data.inventoryConditions.length === 0 && data.letterSummary.length === 0 ? (
+                <p className="text-xs text-[#5C6770] py-4">
+                  Belum ada catatan inventaris atau arsip surat pada tahun ini.
+                </p>
+              ) : (
+                <>
+                  {data.inventoryConditions.map((i) => (
+                    <div key={i.condition} className="py-2.5 flex items-center justify-between text-sm">
+                      <span className="capitalize text-[#182026]">Aset Kondisi {i.condition.replace('_', ' ')}</span>
+                      <span className="font-mono tabular-nums text-xs font-semibold">
+                        {i.itemCount} jenis · {i.totalUnits} unit
+                      </span>
+                    </div>
+                  ))}
+                  {data.letterSummary.map((l) => (
+                    <div key={l.direction} className="py-2.5 flex items-center justify-between text-sm">
+                      <span className="capitalize text-[#182026]">Surat {l.direction} ({data.year})</span>
+                      <span className="font-mono tabular-nums text-xs font-semibold">{l.count} surat</span>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
           </section>
 
@@ -661,30 +804,36 @@ export function ReportsModule() {
                 Peringkat Keaktifan Anggota
               </h3>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-[#E4E2DC] bg-[#FAF9F6] text-[11px] font-semibold text-[#5C6770]">
-                    <th className="py-2.5 px-4">Kode</th>
-                    <th className="py-2.5 px-4">Nama Lengkap</th>
-                    <th className="py-2.5 px-4">Jabatan</th>
-                    <th className="py-2.5 px-4 text-right">Skor Keaktifan</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4E2DC]">
-                  {data.memberActivityRank.map((m) => (
-                    <tr key={m.memberCode}>
-                      <td className="py-2.5 px-4 font-mono text-xs text-[#5C6770]">{m.memberCode}</td>
-                      <td className="py-2.5 px-4 font-medium text-[#182026]">{m.fullName}</td>
-                      <td className="py-2.5 px-4 text-xs text-[#5C6770]">{m.positionTitle}</td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1E3A34]">
-                        {m.activityScore}
-                      </td>
+            {data.memberActivityRank.length === 0 ? (
+              <p className="p-5 text-xs text-[#5C6770] text-center">
+                Belum ada anggota terdaftar untuk diperingkatkan.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-[#E4E2DC] bg-[#FAF9F6] text-[11px] font-semibold text-[#5C6770]">
+                      <th className="py-2.5 px-4">Kode</th>
+                      <th className="py-2.5 px-4">Nama Lengkap</th>
+                      <th className="py-2.5 px-4">Jabatan</th>
+                      <th className="py-2.5 px-4 text-right">Skor Keaktifan</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E2DC]">
+                    {data.memberActivityRank.map((m) => (
+                      <tr key={m.memberCode}>
+                        <td className="py-2.5 px-4 font-mono text-xs text-[#5C6770]">{m.memberCode}</td>
+                        <td className="py-2.5 px-4 font-medium text-[#182026]">{m.fullName}</td>
+                        <td className="py-2.5 px-4 text-xs text-[#5C6770]">{m.positionTitle}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#1E3A34]">
+                          {m.activityScore}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
         </div>
       )}

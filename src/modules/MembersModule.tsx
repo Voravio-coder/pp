@@ -181,7 +181,7 @@ export function MembersModule() {
     setEditingMember(null);
     setForm({
       ...EMPTY_FORM,
-      memberCode: `KT-${new Date().getFullYear()}-${String(total + 1).padStart(3, '0')}`,
+      memberCode: `KR-${new Date().getFullYear()}-${String(total + 1).padStart(3, '0')}`,
     });
     setFormOpen(true);
   }
@@ -294,11 +294,11 @@ export function MembersModule() {
           memberCode,
           fullName,
           gender: (gender === 'P' ? 'P' : 'L') as 'L' | 'P',
-          birthPlace: birthPlace || 'Jakarta',
+          birthPlace: birthPlace || 'Bekasi',
           birthDate: birthDate || '2003-01-01',
-          address: address || 'Wilayah RW 05',
+          address: address || 'Perumahan Taman Edelweiss RT 11 / RW 12',
           phone: phone || '081200000000',
-          email: email || `${memberCode.toLowerCase()}@karangtaruna.local`,
+          email: email || `${memberCode.toLowerCase()}@kumpulanremaja1112.or.id`,
           joinDate: new Date().toISOString().slice(0, 10),
           status: 'aktif' as const,
           positionTitle: positionTitle || 'Anggota Aktif',
@@ -324,7 +324,7 @@ export function MembersModule() {
   function handleExportPDF() {
     exportTableToPDF({
       orgName: orgConfig.orgName,
-      title: 'Direktori Anggota Karang Taruna',
+      title: 'Direktori Anggota Kumpulan Remaja',
       subtitle: `Total ${members.length} anggota ditampilkan`,
       columns: ['Kode', 'Nama Lengkap', 'L/P', 'Jabatan', 'Bidang', 'Status', 'Skor'],
       rows: members.map((m) => [
@@ -336,7 +336,7 @@ export function MembersModule() {
         m.status.toUpperCase(),
         `${m.activityScore} pts`,
       ]),
-      filename: 'direktori-anggota-karang-taruna',
+      filename: 'direktori-anggota-kumpulan-remaja',
     });
   }
 
@@ -356,7 +356,7 @@ export function MembersModule() {
         m.email,
         m.joinDate,
       ]),
-      filename: 'direktori-anggota-karang-taruna',
+      filename: 'direktori-anggota-kumpulan-remaja',
     });
   }
 
@@ -579,7 +579,7 @@ export function MembersModule() {
       <Modal
         open={formOpen}
         onClose={() => setFormOpen(false)}
-        title={editingMember ? `Edit Data: ${editingMember.fullName}` : 'Tambah Anggota Karang Taruna'}
+        title={editingMember ? `Edit Data: ${editingMember.fullName}` : 'Tambah Anggota Kumpulan Remaja'}
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -855,7 +855,7 @@ export function MembersModule() {
             rows={6}
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
-            placeholder="KT-2026-015, Budi Santoso, L, Jakarta, 2003-04-12, Jl. Cempaka Baru RT 01, 08123456789, budi@email.com, Anggota Aktif"
+            placeholder="KR-2026-015, Budi Santoso, L, Bekasi, 2003-04-12, Perumahan Taman Edelweiss RT 11 RW 12, 08123456789, budi@email.com, Anggota Aktif"
             className="font-mono text-xs"
           />
           <div className="flex justify-end gap-2">

@@ -39,11 +39,11 @@ authRouter.get('/public-config', async (_req, res) => {
     const rows = await db.select().from(orgSettings).limit(1);
     const settings = rows[0];
     res.json({
-      orgName: settings?.orgName ?? 'Karang Taruna',
-      subUnit: settings?.subUnit ?? 'Unit Organisasi Pemuda',
-      city: settings?.city ?? '',
+      orgName: settings?.orgName ?? 'Kumpulan Remaja',
+      subUnit: settings?.subUnit ?? 'RT 11 / RW 12 Perumahan Taman Edelweiss',
+      city: settings?.city ?? 'Kabupaten Bekasi',
       activePeriod: settings?.activePeriod ?? '2024–2027',
-      emblemUrl: settings?.emblemUrl ?? '/src/assets/images/kt_emblem_logo_1797263663313.jpg',
+      emblemUrl: settings?.emblemUrl ?? '/src/assets/images/kr_emblem_logo_1797265879001.jpg',
       allowRegistration: settings?.allowRegistration ?? false,
     });
   } catch (error) {
@@ -96,6 +96,11 @@ authRouter.post('/google-sync', authLimiter, async (req, res) => {
     });
   } catch (error) {
     console.error('Google sync error:', error);
+    const msg = error instanceof Error ? error.message : '';
+    if (msg.startsWith('UNREGISTERED_OFFICER:')) {
+      res.status(403).json({ error: msg.slice('UNREGISTERED_OFFICER:'.length) });
+      return;
+    }
     res.status(401).json({ error: 'Verifikasi akun Google gagal.' });
   }
 });
@@ -133,7 +138,7 @@ authRouter.post('/register', authLimiter, async (req, res) => {
       .from(users)
       .where(eq(users.role, 'super_admin'));
     const hasSuperAdmin = (adminCountRows[0]?.count ?? 0) > 0;
-    const ownerEmail = (process.env['SUPER_ADMIN_EMAIL'] || 'voravio.official@gmail.com').toLowerCase();
+    const ownerEmail = (process.env['SUPER_ADMIN_EMAIL'] || 'francescoramadhan48@gmail.com').toLowerCase();
     const role = !hasSuperAdmin && normalizedEmail === ownerEmail ? 'super_admin' : 'anggota';
 
     const uid = `local_${crypto.randomUUID()}`;

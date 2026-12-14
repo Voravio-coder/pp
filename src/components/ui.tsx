@@ -10,6 +10,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { authFetch } from '../lib/firebase';
 
 // ==================== TOAST SYSTEM ====================
@@ -276,8 +277,18 @@ export function Modal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-0 md:p-4">
-      <div className="fixed inset-0 bg-[#182026]/45" onClick={onClose} aria-hidden="true" />
-      <div
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.15 }}
+        className="fixed inset-0 bg-[#182026]/45 backdrop-blur-[1px]"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <motion.div
+        initial={{ opacity: 0, y: 14, scale: 0.985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.18, ease: 'easeOut' }}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -298,7 +309,7 @@ export function Modal({
           </button>
         </div>
         <div className="p-5 overflow-y-auto flex-1">{children}</div>
-      </div>
+      </motion.div>
     </div>
   );
 }
@@ -386,10 +397,54 @@ export function Pagination({
 // ==================== STATES ====================
 export function LoadingState({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="bg-white border border-[#E4E2DC] rounded-lg p-5 space-y-3" aria-busy="true">
-      {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="h-10 bg-[#F1EFE9] rounded animate-pulse" />
-      ))}
+    <div className="space-y-4" aria-busy="true" aria-label="Memuat konten">
+      {/* Wireframe Header Card */}
+      <div className="bg-white border border-[#E4E2DC] rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-2 flex-1">
+          <div className="h-3 w-40 rounded skeleton-shimmer" />
+          <div className="h-6 w-64 max-w-full rounded skeleton-shimmer" />
+        </div>
+        <div className="flex gap-2 shrink-0">
+          <div className="h-9 w-28 rounded-md skeleton-shimmer" />
+          <div className="h-9 w-28 rounded-md skeleton-shimmer" />
+        </div>
+      </div>
+
+      {/* Wireframe 4-Card KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {[0, 1, 2, 3].map((k) => (
+          <div key={k} className="bg-white border border-[#E4E2DC] rounded-lg p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="h-3 w-24 rounded skeleton-shimmer" />
+              <div className="h-4 w-4 rounded skeleton-shimmer" />
+            </div>
+            <div className="h-7 w-28 rounded skeleton-shimmer" />
+            <div className="h-2.5 w-32 rounded skeleton-shimmer" />
+          </div>
+        ))}
+      </div>
+
+      {/* Wireframe Table / Feed Rows */}
+      <div className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E4E2DC] bg-[#FAF9F6] flex items-center justify-between">
+          <div className="h-4 w-48 rounded skeleton-shimmer" />
+          <div className="h-4 w-20 rounded skeleton-shimmer" />
+        </div>
+        <div className="divide-y divide-[#E4E2DC]">
+          {Array.from({ length: Math.max(3, rows) }).map((_, i) => (
+            <div key={i} className="px-5 py-3.5 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
+                <div className="w-9 h-9 rounded-md skeleton-shimmer shrink-0" />
+                <div className="space-y-2 flex-1">
+                  <div className="h-3.5 w-3/5 max-w-xs rounded skeleton-shimmer" />
+                  <div className="h-2.5 w-2/5 max-w-[200px] rounded skeleton-shimmer" />
+                </div>
+              </div>
+              <div className="h-5 w-20 rounded skeleton-shimmer shrink-0" />
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -406,7 +461,12 @@ export function EmptyState({
   onAction?: () => void;
 }) {
   return (
-    <div className="bg-white border border-[#E4E2DC] rounded-lg px-6 py-12 text-center">
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className="bg-white border border-[#E4E2DC] rounded-lg px-6 py-12 text-center"
+    >
       <p className="text-base font-semibold text-[#182026]">{title}</p>
       <p className="text-sm text-[#5C6770] mt-1 max-w-md mx-auto">{description}</p>
       {actionLabel && onAction && (
@@ -416,15 +476,26 @@ export function EmptyState({
           </Button>
         </div>
       )}
-    </div>
+    </motion.div>
   );
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className="bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+    >
       <div className="flex items-start gap-3">
-        <AlertCircle className="w-5 h-5 text-[#B91C1C] shrink-0 mt-0.5" />
+        <motion.div
+          animate={{ x: [0, -3, 3, -2, 0] }}
+          transition={{ duration: 0.4 }}
+          className="shrink-0 mt-0.5"
+        >
+          <AlertCircle className="w-5 h-5 text-[#B91C1C]" />
+        </motion.div>
         <div>
           <p className="text-sm font-semibold text-[#991B1B]">Terjadi kendala memuat data</p>
           <p className="text-xs text-[#B91C1C] mt-0.5">{message}</p>
@@ -435,7 +506,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
           Muat Ulang
         </Button>
       )}
-    </div>
+    </motion.div>
   );
 }
 
@@ -443,11 +514,13 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 export function FileUploader({
   label = 'Unggah Berkas / Foto',
   accept = 'image/jpeg,image/png,image/webp,application/pdf',
+  maxMb = 5,
   currentUrl,
   onUploaded,
 }: {
   label?: string;
   accept?: string;
+  maxMb?: number;
   currentUrl?: string | null;
   onUploaded: (url: string) => void;
 }) {
@@ -457,8 +530,8 @@ export function FileUploader({
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('Ukuran file maksimal 5 MB', 'error');
+    if (file.size > maxMb * 1024 * 1024) {
+      showToast(`Ukuran file maksimal ${maxMb} MB`, 'error');
       return;
     }
 
@@ -504,7 +577,7 @@ export function SafeImage({
   src,
   alt,
   className = '',
-  fallbackText = 'KT',
+  fallbackText = 'KR',
 }: {
   src?: string | null;
   alt: string;
@@ -512,6 +585,10 @@ export function SafeImage({
   fallbackText?: string;
 }) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (

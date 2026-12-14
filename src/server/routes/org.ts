@@ -6,6 +6,7 @@ import {
   activities,
   activityParticipants,
   divisions,
+  documentationAlbums,
   governanceTerms,
   members,
   notifications,
@@ -14,6 +15,7 @@ import {
 import { hasPermission } from '../../shared/rbac.ts';
 import {
   type AuthRequest,
+  optionalAuth,
   requireAuth,
   requirePermission,
   writeAuditLog,
@@ -23,7 +25,7 @@ import { sanitizeSafeUrl } from '../security.ts';
 export const orgRouter = Router();
 
 // Divisions
-orgRouter.get('/divisions', requireAuth, async (_req, res) => {
+orgRouter.get('/divisions', optionalAuth, async (_req, res) => {
   try {
     const rows = await db.select().from(divisions).orderBy(divisions.displayOrder, divisions.id);
     res.json({ divisions: rows });
@@ -34,10 +36,10 @@ orgRouter.get('/divisions', requireAuth, async (_req, res) => {
 });
 
 // Members with pagination, search, status/division filters, and PII redaction
-orgRouter.get('/members', requireAuth, requirePermission('members:read'), async (req: AuthRequest, res) => {
+orgRouter.get('/members', optionalAuth, async (req: AuthRequest, res) => {
   try {
-    const user = req.authUser!;
-    const canSeePii = hasPermission(user.role, 'members:read_pii');
+    const user = req.authUser;
+    const canSeePii = user ? hasPermission(user.role, 'members:read_pii') : false;
 
     const page = Math.max(1, Number(req.query['page'] || 1));
     const limit = Math.min(100, Math.max(5, Number(req.query['limit'] || 15)));
@@ -99,7 +101,7 @@ orgRouter.get('/members', requireAuth, requirePermission('members:read'), async 
       .where(whereClause);
 
     const sanitizedRows = rows.map((row) => {
-      if (canSeePii || user.memberId === row.id) {
+      if (canSeePii || (user && user.memberId === row.id)) {
         return row;
       }
       return {
@@ -125,7 +127,7 @@ orgRouter.get('/members', requireAuth, requirePermission('members:read'), async 
   }
 });
 
-orgRouter.get('/members/:id', requireAuth, requirePermission('members:read'), async (req: AuthRequest, res) => {
+orgRouter.get('/members/:id', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params['id']);
     if (!Number.isInteger(id) || id <= 0) {
@@ -164,7 +166,9 @@ orgRouter.get('/members/:id', requireAuth, requirePermission('members:read'), as
     }
 
     const member = rows[0];
-    const canSeePii = hasPermission(req.authUser!.role, 'members:read_pii') || req.authUser!.memberId === member.id;
+    const canSeePii = req.authUser
+      ? hasPermission(req.authUser.role, 'members:read_pii') || req.authUser.memberId === member.id
+      : false;
 
     const participations = await db
       .select({
@@ -386,7 +390,7 @@ orgRouter.post('/members/import', requireAuth, requirePermission('members:write'
 });
 
 // Governance & Org Chart
-orgRouter.get('/governance', requireAuth, requirePermission('governance:read'), async (req, res) => {
+orgRouter.get('/governance', optionalAuth, async (req, res) => {
   try {
     const termFilter = String(req.query['term'] || '').trim();
     const rows = await db
@@ -488,7 +492,7 @@ orgRouter.delete('/governance/:id', requireAuth, requirePermission('governance:w
 });
 
 // Activities & Event Management
-orgRouter.get('/activities', requireAuth, requirePermission('activities:read'), async (req, res) => {
+orgRouter.get('/activities', optionalAuth, async (req, res) => {
   try {
     const status = String(req.query['status'] || '').trim();
     const category = String(req.query['category'] || '').trim();
@@ -576,7 +580,7 @@ orgRouter.get('/activities', requireAuth, requirePermission('activities:read'), 
   }
 });
 
-orgRouter.get('/activities/:id', requireAuth, requirePermission('activities:read'), async (req, res) => {
+orgRouter.get('/activities/:id', optionalAuth, async (req, res) => {
   try {
     const id = Number(req.params['id']);
     if (!Number.isInteger(id) || id <= 0) {
@@ -695,30 +699,45 @@ orgRouter.post('/activities', requireAuth, requirePermission('activities:write')
         ? 'menunggu_persetujuan'
         : requestedStatus;
 
-    const [created] = await db
-      .insert(activities)
-      .values({
-        ...parsed.data,
-        status: finalStatus,
-        picMemberId: parsed.data.picMemberId ?? null,
-        divisionId: parsed.data.divisionId ?? null,
-        paymentDeadline: parsed.data.paymentDeadline ?? null,
-        coverImageUrl: sanitizeSafeUrl(parsed.data.coverImageUrl),
-        reportSummary: parsed.data.reportSummary ?? null,
-        createdBy: req.authUser!.id,
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      const [act] = await tx
+        .insert(activities)
+        .values({
+          ...parsed.data,
+          status: finalStatus,
+          picMemberId: parsed.data.picMemberId ?? null,
+          divisionId: parsed.data.divisionId ?? null,
+          paymentDeadline: parsed.data.paymentDeadline ?? null,
+          coverImageUrl: sanitizeSafeUrl(parsed.data.coverImageUrl),
+          reportSummary: parsed.data.reportSummary ?? null,
+          createdBy: req.authUser!.id,
+        })
+        .returning();
 
-    await db.insert(notifications).values({
-      targetRole: finalStatus === 'menunggu_persetujuan' ? 'ketua' : null,
-      title: `Kegiatan Baru: ${created.title}`,
-      message:
-        finalStatus === 'menunggu_persetujuan'
-          ? 'Proposal kegiatan baru menunggu persetujuan Ketua/Wakil Ketua.'
-          : `Agenda kegiatan baru dijadwalkan di ${created.location}.`,
-      type: 'kegiatan',
-      referenceType: 'activities',
-      referenceId: created.id,
+      await tx.insert(documentationAlbums).values({
+        title: act.title,
+        description: act.description,
+        category: act.category,
+        activityId: act.id,
+        eventDate: act.startAt.slice(0, 10),
+        visibility: 'publik_anggota',
+        coverUrl: act.coverImageUrl,
+        createdBy: req.authUser!.id,
+      });
+
+      await tx.insert(notifications).values({
+        targetRole: finalStatus === 'menunggu_persetujuan' ? 'ketua' : null,
+        title: `Kegiatan Baru: ${act.title}`,
+        message:
+          finalStatus === 'menunggu_persetujuan'
+            ? 'Proposal kegiatan baru menunggu persetujuan Ketua/Wakil Ketua.'
+            : `Agenda kegiatan baru dijadwalkan di ${act.location}.`,
+        type: 'kegiatan',
+        referenceType: 'activities',
+        referenceId: act.id,
+      });
+
+      return act;
     });
 
     await writeAuditLog({
@@ -785,6 +804,17 @@ orgRouter.patch('/activities/:id', requireAuth, requirePermission('activities:wr
       return;
     }
 
+    await db
+      .update(documentationAlbums)
+      .set({
+        title: updated.title,
+        description: updated.description,
+        category: updated.category,
+        eventDate: updated.startAt.slice(0, 10),
+        ...(safeCover ? { coverUrl: safeCover } : {}),
+      })
+      .where(and(eq(documentationAlbums.activityId, updated.id), eq(documentationAlbums.isDeleted, false)));
+
     await writeAuditLog({
       req,
       action: 'UPDATE_ACTIVITY',
@@ -818,6 +848,11 @@ orgRouter.delete('/activities/:id', requireAuth, requirePermission('activities:w
       res.status(404).json({ error: 'Kegiatan tidak ditemukan.' });
       return;
     }
+
+    await db
+      .update(documentationAlbums)
+      .set({ isDeleted: true })
+      .where(eq(documentationAlbums.activityId, deleted.id));
 
     await writeAuditLog({
       req,

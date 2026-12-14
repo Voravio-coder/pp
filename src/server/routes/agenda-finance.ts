@@ -19,6 +19,7 @@ import { getJakartaNowIso, getJakartaToday } from '../../shared/datetime.ts';
 import { hasPermission } from '../../shared/rbac.ts';
 import {
   type AuthRequest,
+  optionalAuth,
   requireAuth,
   requirePermission,
   writeAuditLog,
@@ -210,14 +211,19 @@ export async function buildAgendaFinanceBundle(activityId: number) {
     };
   });
 
-  // Expense category breakdown
-  const catMap = new Map<string, number>();
+  // Expense category breakdown (include approved + pending so statistics reflect all recorded expenses)
+  const catMap = new Map<string, { approvedAmount: number; pendingAmount: number; totalAmount: number }>();
   for (const e of expenseTx) {
-    if (e.status !== 'disetujui') continue;
-    catMap.set(e.category, (catMap.get(e.category) ?? 0) + Number(e.amount));
+    if (e.status === 'ditolak') continue;
+    const prev = catMap.get(e.category) ?? { approvedAmount: 0, pendingAmount: 0, totalAmount: 0 };
+    const amt = Number(e.amount);
+    if (e.status === 'disetujui') prev.approvedAmount += amt;
+    else prev.pendingAmount += amt;
+    prev.totalAmount += amt;
+    catMap.set(e.category, prev);
   }
   const expenseByCategory = Array.from(catMap.entries())
-    .map(([category, amount]) => ({ category, amount }))
+    .map(([category, vals]) => ({ category, amount: vals.totalAmount, ...vals }))
     .sort((a, b) => b.amount - a.amount);
 
   const nowJakarta = getJakartaNowIso();
@@ -265,8 +271,7 @@ export async function buildAgendaFinanceBundle(activityId: number) {
 // Get full integrated agenda financial detail
 agendaFinanceRouter.get(
   '/activities/:id/finance',
-  requireAuth,
-  requirePermission('activities:read'),
+  optionalAuth,
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params['id']);
@@ -281,7 +286,7 @@ agendaFinanceRouter.get(
         return;
       }
 
-      const canViewFinance = hasPermission(req.authUser!.role, 'finance:read');
+      const canViewFinance = req.authUser ? hasPermission(req.authUser.role, 'finance:read') : true;
       if (!canViewFinance) {
         res.json({
           canViewFinance: false,
@@ -756,16 +761,12 @@ agendaFinanceRouter.post(
           throw new Error('AGENDA_LOCKED');
         }
 
-        if (shouldApprove) {
-          const [orgAgg] = await tx
-            .select({
-              balance: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'disetujui' and is_deleted = false then amount when type = 'pengeluaran' and status = 'disetujui' and is_deleted = false then -amount else 0 end), 0)::bigint`,
-            })
-            .from(transactions);
-          if (Number(orgAgg?.balance ?? 0) < parsed.data.amount) {
-            throw new Error('INSUFFICIENT_ORG_BALANCE');
-          }
-        }
+        const [orgAgg] = await tx
+          .select({
+            balance: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'disetujui' and is_deleted = false then amount when type = 'pengeluaran' and status = 'disetujui' and is_deleted = false then -amount else 0 end), 0)::bigint`,
+          })
+          .from(transactions);
+        const orgDeficitWarning = Number(orgAgg?.balance ?? 0) < parsed.data.amount;
 
         const [agendaAgg] = await tx
           .select({
@@ -837,7 +838,7 @@ agendaFinanceRouter.post(
           });
         }
 
-        return { transaction: created, agendaDeficitWarning, deduplicated: false };
+        return { transaction: created, agendaDeficitWarning, orgDeficitWarning, deduplicated: false };
       });
 
       if (!result.deduplicated) {

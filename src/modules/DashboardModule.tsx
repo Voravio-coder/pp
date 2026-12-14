@@ -154,8 +154,10 @@ export function DashboardModule({
       <section className="bg-white border border-[#E4E2DC] rounded-lg p-5 md:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <p className="text-xs text-[#5C6770]">
-            {orgConfig.subUnit} · Masa Bakti {orgConfig.activePeriod} · Hak Akses:{' '}
-            <span className="font-semibold text-[#182026]">{user ? ROLE_LABELS[user.role] : ''}</span>
+            {orgConfig.subUnit} · Masa Bakti {orgConfig.activePeriod} · Status:{' '}
+            <span className="font-semibold text-[#182026]">
+              {user ? ROLE_LABELS[user.role] : 'Pengunjung (Baca-Saja)'}
+            </span>
           </p>
           <h2 className="font-display text-xl md:text-2xl font-bold text-[#182026] mt-1">
             Ringkasan Operasional {orgConfig.orgName}
@@ -167,7 +169,7 @@ export function DashboardModule({
             Kalender Organisasi
           </Button>
           <Button type="button" variant="primary" size="sm" onClick={() => onNavigate('activities')}>
-            Kelola Kegiatan
+            {user ? 'Kelola Kegiatan' : 'Lihat Kegiatan'}
           </Button>
         </div>
       </section>
@@ -348,30 +350,36 @@ export function DashboardModule({
               </div>
 
               <div className="divide-y divide-[#E4E2DC]">
-                {data.financeSummary.recentTransactions.map((tx) => (
-                  <div key={tx.id} className="px-5 py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#182026] truncate">{tx.sourceOrTarget}</p>
-                      <p className="text-xs text-[#5C6770] mt-0.5">
-                        <span className="font-mono">{tx.txCode}</span> · {formatDateId(tx.txDate)} ·{' '}
-                        {tx.category}
-                      </p>
+                {data.financeSummary.recentTransactions.length === 0 ? (
+                  <p className="px-5 py-7 text-xs text-[#5C6770] text-center">
+                    Belum ada transaksi keuangan tercatat. Catat pemasukan atau pengeluaran dari menu Buku Kas atau Detail Agenda.
+                  </p>
+                ) : (
+                  data.financeSummary.recentTransactions.map((tx) => (
+                    <div key={tx.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[#182026] truncate">{tx.sourceOrTarget}</p>
+                        <p className="text-xs text-[#5C6770] mt-0.5">
+                          <span className="font-mono">{tx.txCode}</span> · {formatDateId(tx.txDate)} ·{' '}
+                          {tx.category}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p
+                          className={`font-mono tabular-nums text-sm font-semibold ${
+                            tx.type === 'pemasukan' ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          {tx.type === 'pemasukan' ? '+' : '-'}
+                          {formatRupiah(tx.amount)}
+                        </p>
+                        <p className="text-[11px] text-[#5C6770]">
+                          {tx.status === 'disetujui' ? 'Disetujui' : tx.status === 'menunggu' ? 'Menunggu' : 'Ditolak'}
+                        </p>
+                      </div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <p
-                        className={`font-mono tabular-nums text-sm font-semibold ${
-                          tx.type === 'pemasukan' ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                        }`}
-                      >
-                        {tx.type === 'pemasukan' ? '+' : '-'}
-                        {formatRupiah(tx.amount)}
-                      </p>
-                      <p className="text-[11px] text-[#5C6770]">
-                        {tx.status === 'disetujui' ? 'Disetujui' : tx.status === 'menunggu' ? 'Menunggu' : 'Ditolak'}
-                      </p>
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </section>
           )}
@@ -428,23 +436,29 @@ export function DashboardModule({
               </button>
             </div>
             <div className="divide-y divide-[#E4E2DC]">
-              {data.recentAnnouncements.map((ann) => (
-                <div key={ann.id} className="px-5 py-3.5">
-                  <div className="flex items-center gap-2 text-xs text-[#5C6770]">
-                    <span>{ann.category}</span>
-                    <span>·</span>
-                    <span className="font-mono tabular-nums">{formatDateId(ann.publishedAt)}</span>
-                    {ann.isPriority && (
-                      <>
-                        <span>·</span>
-                        <span className="font-semibold text-[#A91D22]">Prioritas</span>
-                      </>
-                    )}
+              {data.recentAnnouncements.length === 0 ? (
+                <p className="px-5 py-7 text-xs text-[#5C6770] text-center">
+                  Belum ada pengumuman yang dipublikasikan.
+                </p>
+              ) : (
+                data.recentAnnouncements.map((ann) => (
+                  <div key={ann.id} className="px-5 py-3.5">
+                    <div className="flex items-center gap-2 text-xs text-[#5C6770]">
+                      <span>{ann.category}</span>
+                      <span>·</span>
+                      <span className="font-mono tabular-nums">{formatDateId(ann.publishedAt)}</span>
+                      {ann.isPriority && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-[#A91D22]">Prioritas</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-sm font-semibold text-[#182026] mt-1">{ann.title}</p>
+                    <p className="text-xs text-[#5C6770] mt-1 line-clamp-2">{ann.content}</p>
                   </div>
-                  <p className="text-sm font-semibold text-[#182026] mt-1">{ann.title}</p>
-                  <p className="text-xs text-[#5C6770] mt-1 line-clamp-2">{ann.content}</p>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </section>
 
@@ -463,26 +477,32 @@ export function DashboardModule({
               </button>
             </div>
             <div className="divide-y divide-[#E4E2DC]">
-              {data.topActiveMembers.map((m) => (
-                <div key={m.id} className="px-5 py-3 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <SafeImage
-                      src={m.photoUrl}
-                      alt={m.fullName}
-                      className="w-8 h-8 rounded-md object-cover border border-[#E4E2DC] shrink-0"
-                      fallbackText={m.fullName}
-                    />
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#182026] truncate">{m.fullName}</p>
-                      <p className="text-xs text-[#5C6770] truncate">{m.positionTitle}</p>
+              {data.topActiveMembers.length === 0 ? (
+                <p className="px-5 py-7 text-xs text-[#5C6770] text-center">
+                  Belum ada anggota terdaftar di direktori organisasi.
+                </p>
+              ) : (
+                data.topActiveMembers.map((m) => (
+                  <div key={m.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <SafeImage
+                        src={m.photoUrl}
+                        alt={m.fullName}
+                        className="w-8 h-8 rounded-md object-cover border border-[#E4E2DC] shrink-0"
+                        fallbackText={m.fullName}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[#182026] truncate">{m.fullName}</p>
+                        <p className="text-xs text-[#5C6770] truncate">{m.positionTitle}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums font-semibold text-[#1E3A34] shrink-0">
+                      <Clock className="w-3.5 h-3.5 text-[#5C6770]" />
+                      <span>{m.activityScore} poin</span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums font-semibold text-[#1E3A34] shrink-0">
-                    <Clock className="w-3.5 h-3.5 text-[#5C6770]" />
-                    <span>{m.activityScore} poin</span>
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </section>
         </div>

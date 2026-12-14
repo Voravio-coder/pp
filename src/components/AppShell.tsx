@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Archive,
   BarChart3,
   Bell,
   CalendarDays,
@@ -9,6 +8,7 @@ import {
   FileText,
   Home,
   LayoutGrid,
+  LogIn,
   LogOut,
   Megaphone,
   Menu,
@@ -21,6 +21,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
 import { ROLE_LABELS, type Permission } from '../shared/rbac';
 import { SafeImage } from './ui';
@@ -70,7 +71,7 @@ export const NAV_ITEMS: NavItem[] = [
 
   { id: 'users_admin', label: 'Pengguna & Role', icon: UserCheck, permission: 'users:manage', group: 'sistem' },
   { id: 'audit', label: 'Log Audit', icon: ShieldAlert, permission: 'audit:read', group: 'sistem' },
-  { id: 'settings', label: 'Pengaturan', icon: Settings, permission: 'settings:manage', group: 'sistem' },
+  { id: 'settings', label: 'Pengaturan', icon: Settings, group: 'sistem' },
 ];
 
 const GROUP_LABELS: Record<NavItem['group'], string> = {
@@ -166,45 +167,64 @@ export function AppShell({
             src={orgConfig.emblemUrl}
             alt={orgConfig.orgName}
             className="w-8 h-8 rounded object-cover border border-[#E4E2DC] shrink-0"
-            fallbackText="KT"
+            fallbackText="KR"
           />
           <div className="min-w-0">
-            <p className="font-display text-sm font-bold text-[#182026] truncate">SaktiTaruna</p>
-            <p className="text-[11px] text-[#5C6770] truncate">{orgConfig.orgName}</p>
+            <p className="font-display text-sm font-bold text-[#182026] truncate">
+              {orgConfig.orgName || 'Kumpulan Remaja'}
+            </p>
+            <p className="text-[11px] text-[#5C6770] truncate">{orgConfig.subUnit}</p>
           </div>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">{renderNavGroups(onNavigate)}</nav>
 
         <div className="p-3 border-t border-[#E4E2DC] shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('profile')}
-            className={`w-full flex items-center gap-2.5 p-2 rounded-md text-left transition-colors cursor-pointer ${
-              activeRoute === 'profile' ? 'bg-[#EFECE5]' : 'hover:bg-[#F7F6F2]'
-            }`}
-          >
-            <SafeImage
-              src={user?.avatarUrl}
-              alt={user?.displayName || 'Profil'}
-              className="w-8 h-8 rounded-md object-cover border border-[#E4E2DC] shrink-0"
-              fallbackText={user?.displayName || 'KT'}
-            />
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-[#182026] truncate">{user?.displayName}</p>
-              <p className="text-[11px] text-[#5C6770] truncate">
-                {user ? ROLE_LABELS[user.role] : ''}
-              </p>
+          {user ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('profile')}
+                className={`w-full flex items-center gap-2.5 p-2 rounded-md text-left transition-colors cursor-pointer ${
+                  activeRoute === 'profile' ? 'bg-[#EFECE5]' : 'hover:bg-[#F7F6F2]'
+                }`}
+              >
+                <SafeImage
+                  src={user.avatarUrl}
+                  alt={user.displayName || 'Profil'}
+                  className="w-8 h-8 rounded-md object-cover border border-[#E4E2DC] shrink-0"
+                  fallbackText={user.displayName || 'KR'}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-[#182026] truncate">{user.displayName}</p>
+                  <p className="text-[11px] text-[#5C6770] truncate">{ROLE_LABELS[user.role]}</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={logout}
+                className="mt-1 w-full flex items-center gap-2 px-2.5 h-8 rounded-md text-xs font-medium text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Keluar Pengurus</span>
+              </button>
+            </>
+          ) : (
+            <div className="space-y-2">
+              <div className="px-2 py-1.5 rounded-md bg-[#F7F6F2] border border-[#E4E2DC]">
+                <p className="text-xs font-semibold text-[#182026]">Mode Pengunjung</p>
+                <p className="text-[11px] text-[#5C6770]">Akses lihat data (baca-saja)</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('settings')}
+                className="w-full flex items-center justify-center gap-2 px-2.5 h-9 rounded-md text-xs font-semibold bg-[#1E3A34] text-white hover:bg-[#162C27] transition-colors cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Login Pengurus</span>
+              </button>
             </div>
-          </button>
-          <button
-            type="button"
-            onClick={logout}
-            className="mt-1 w-full flex items-center gap-2 px-2.5 h-8 rounded-md text-xs font-medium text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Keluar Sesi</span>
-          </button>
+          )}
         </div>
       </aside>
 
@@ -214,7 +234,7 @@ export function AppShell({
           <div className="fixed inset-0 bg-[#182026]/40" onClick={() => setTabletMenuOpen(false)} />
           <aside className="relative z-10 w-68 bg-white h-full border-r border-[#E4E2DC] flex flex-col">
             <div className="h-14 px-4 border-b border-[#E4E2DC] flex items-center justify-between">
-              <span className="font-display text-sm font-bold">SaktiTaruna</span>
+              <span className="font-display text-sm font-bold">{orgConfig.orgName || 'Kumpulan Remaja'}</span>
               <button
                 type="button"
                 onClick={() => setTabletMenuOpen(false)}
@@ -251,7 +271,7 @@ export function AppShell({
               src={orgConfig.emblemUrl}
               alt={orgConfig.orgName}
               className="w-7 h-7 rounded object-cover border border-[#E4E2DC] md:hidden shrink-0"
-              fallbackText="KT"
+              fallbackText="KR"
             />
             <div className="min-w-0 flex items-center gap-2 text-sm">
               <span className="hidden md:inline text-[#5C6770] whitespace-nowrap">
@@ -278,28 +298,47 @@ export function AppShell({
                 </span>
               )}
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('profile')}
-              aria-label="Profil pengguna"
-              className="min-h-[40px] px-2 rounded-md border border-[#E4E2DC] bg-white hover:bg-[#F1EFE9] flex items-center gap-2 cursor-pointer"
-            >
-              <SafeImage
-                src={user?.avatarUrl}
-                alt={user?.displayName || 'Profil'}
-                className="w-6 h-6 rounded object-cover"
-                fallbackText={user?.displayName || 'KT'}
-              />
-              <span className="hidden sm:inline text-xs font-medium text-[#182026] max-w-[120px] truncate">
-                {user?.displayName}
-              </span>
-            </button>
+            {user ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('profile')}
+                aria-label="Profil pengurus"
+                className="min-h-[40px] px-2 rounded-md border border-[#E4E2DC] bg-white hover:bg-[#F1EFE9] flex items-center gap-2 cursor-pointer"
+              >
+                <SafeImage
+                  src={user.avatarUrl}
+                  alt={user.displayName || 'Profil'}
+                  className="w-6 h-6 rounded object-cover"
+                  fallbackText={user.displayName || 'KR'}
+                />
+                <span className="hidden sm:inline text-xs font-medium text-[#182026] max-w-[120px] truncate">
+                  {user.displayName}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onNavigate('settings')}
+                aria-label="Login pengurus di pengaturan"
+                className="min-h-[40px] px-3 rounded-md border border-[#E4E2DC] bg-white hover:bg-[#F1EFE9] flex items-center gap-1.5 text-xs font-semibold text-[#1E3A34] cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Mode Pengunjung · Login</span>
+              </button>
+            )}
           </div>
         </header>
 
         {/* Main Viewport */}
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 md:px-6 lg:px-8 py-5 md:py-7 pb-24 md:pb-10">
-          {children}
+          <motion.div
+            key={activeRoute}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+          >
+            {children}
+          </motion.div>
         </main>
       </div>
 
@@ -356,7 +395,7 @@ export function AppShell({
               <div>
                 <p className="font-display text-base font-bold text-[#182026]">Menu Organisasi</p>
                 <p className="text-xs text-[#5C6770]">
-                  {user?.displayName} · {user ? ROLE_LABELS[user.role] : ''}
+                  {user ? `${user.displayName} · ${ROLE_LABELS[user.role]}` : 'Mode Pengunjung (Baca-Saja)'}
                 </p>
               </div>
               <button
@@ -391,28 +430,31 @@ export function AppShell({
                   </button>
                 );
               })}
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigate('profile');
-                  setMobileMoreOpen(false);
-                }}
-                className="flex items-center gap-2.5 p-3 rounded-xl border bg-[#F7F6F2] text-[#182026] border-[#E4E2DC] text-left min-h-[48px]"
-              >
-                <Archive className="w-4 h-4 shrink-0" />
-                <span className="text-xs font-semibold truncate">Profil & Keamanan</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMoreOpen(false);
-                  void logout();
-                }}
-                className="flex items-center gap-2.5 p-3 rounded-xl border bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] text-left min-h-[48px]"
-              >
-                <LogOut className="w-4 h-4 shrink-0" />
-                <span className="text-xs font-semibold truncate">Keluar Sesi</span>
-              </button>
+              {user ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    void logout();
+                  }}
+                  className="col-span-2 flex items-center justify-center gap-2.5 p-3 rounded-xl border bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] text-left min-h-[48px] cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span className="text-xs font-semibold truncate">Keluar Pengurus</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('settings');
+                    setMobileMoreOpen(false);
+                  }}
+                  className="flex items-center gap-2.5 p-3 rounded-xl border bg-[#1E3A34] text-white border-[#1E3A34] text-left min-h-[48px]"
+                >
+                  <LogIn className="w-4 h-4 shrink-0" />
+                  <span className="text-xs font-semibold truncate">Login Pengurus</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

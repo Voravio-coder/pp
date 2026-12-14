@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
   activities,
+  activityParticipants,
   announcements,
   calendarEvents,
   divisions,
@@ -21,6 +22,7 @@ import { getJakartaToday } from '../../shared/datetime.ts';
 import { hasPermission } from '../../shared/rbac.ts';
 import {
   type AuthRequest,
+  optionalAuth,
   requireAuth,
   requirePermission,
   writeAuditLog,
@@ -30,81 +32,161 @@ import { sanitizeSafeUrl } from '../security.ts';
 export const operationsRouter = Router();
 
 // ==================== FINANCE & TREASURY ====================
-operationsRouter.get('/finance/summary', requireAuth, requirePermission('finance:read'), async (req, res) => {
+operationsRouter.get('/finance/summary', optionalAuth, async (req, res) => {
   try {
     const month = String(req.query['month'] || '').trim(); // YYYY-MM
     const year = String(req.query['year'] || '').trim(); // YYYY
 
-    // Live cash balance from ALL approved transactions
-    const [overall] = await db
-      .select({
-        totalIncome: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'disetujui' and is_deleted = false then amount else 0 end), 0)::bigint`,
-        totalExpense: sql<number>`coalesce(sum(case when type = 'pengeluaran' and status = 'disetujui' and is_deleted = false then amount else 0 end), 0)::bigint`,
-        pendingIncome: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'menunggu' and is_deleted = false then amount else 0 end), 0)::bigint`,
-        pendingExpense: sql<number>`coalesce(sum(case when type = 'pengeluaran' and status = 'menunggu' and is_deleted = false then amount else 0 end), 0)::bigint`,
-        pendingCount: sql<number>`count(*) filter (where status = 'menunggu' and is_deleted = false)::int`,
-      })
-      .from(transactions);
-
-    const periodConditions = [eq(transactions.isDeleted, false), eq(transactions.status, 'disetujui')];
-    if (month && /^\d{4}-\d{2}$/.test(month)) {
-      periodConditions.push(ilike(transactions.txDate, `${month}%`));
-    } else if (year && /^\d{4}$/.test(year)) {
-      periodConditions.push(ilike(transactions.txDate, `${year}%`));
-    }
-
-    const [periodAgg] = await db
-      .select({
-        income: sql<number>`coalesce(sum(case when type = 'pemasukan' then amount else 0 end), 0)::bigint`,
-        expense: sql<number>`coalesce(sum(case when type = 'pengeluaran' then amount else 0 end), 0)::bigint`,
-      })
-      .from(transactions)
-      .where(and(...periodConditions));
-
-    const monthlyRecap = await db
-      .select({
-        month: sql<string>`substring(tx_date from 1 for 7)`,
-        income: sql<number>`coalesce(sum(case when type = 'pemasukan' then amount else 0 end), 0)::bigint`,
-        expense: sql<number>`coalesce(sum(case when type = 'pengeluaran' then amount else 0 end), 0)::bigint`,
-      })
-      .from(transactions)
-      .where(and(eq(transactions.isDeleted, false), eq(transactions.status, 'disetujui')))
-      .groupBy(sql`substring(tx_date from 1 for 7)`)
-      .orderBy(desc(sql`substring(tx_date from 1 for 7)`))
-      .limit(12);
-
-    const [incomeGroupsRows, expenseGroupsRows] = await Promise.all([
+    const [allTxRows, allActRows, allPartRows] = await Promise.all([
       db
         .select({
-          activityId: transactions.activityId,
-          activityTitle: activities.title,
-          activityStatus: activities.status,
+          id: transactions.id,
+          type: transactions.type,
           category: transactions.category,
-          totalAmount: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint`,
-          txCount: sql<number>`count(*)::int`,
+          sourceOrTarget: transactions.sourceOrTarget,
+          txDate: transactions.txDate,
+          amount: transactions.amount,
+          activityId: transactions.activityId,
+          participantId: transactions.participantId,
+          paymentMethod: transactions.paymentMethod,
+          status: transactions.status,
         })
         .from(transactions)
-        .leftJoin(activities, eq(transactions.activityId, activities.id))
-        .where(and(eq(transactions.isDeleted, false), eq(transactions.status, 'disetujui'), eq(transactions.type, 'pemasukan')))
-        .groupBy(transactions.activityId, activities.title, activities.status, transactions.category)
-        .orderBy(desc(sql`coalesce(sum(${transactions.amount}), 0)`)),
+        .where(eq(transactions.isDeleted, false)),
       db
         .select({
-          activityId: transactions.activityId,
-          activityTitle: activities.title,
-          activityStatus: activities.status,
-          category: transactions.category,
-          totalAmount: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint`,
-          txCount: sql<number>`count(*)::int`,
+          id: activities.id,
+          title: activities.title,
+          status: activities.status,
+          category: activities.category,
+          startAt: activities.startAt,
+          budgetPlanned: activities.budgetPlanned,
+          contributionPerPerson: activities.contributionPerPerson,
         })
-        .from(transactions)
-        .leftJoin(activities, eq(transactions.activityId, activities.id))
-        .where(and(eq(transactions.isDeleted, false), eq(transactions.status, 'disetujui'), eq(transactions.type, 'pengeluaran')))
-        .groupBy(transactions.activityId, activities.title, activities.status, transactions.category)
-        .orderBy(desc(sql`coalesce(sum(${transactions.amount}), 0)`)),
+        .from(activities)
+        .where(eq(activities.isDeleted, false)),
+      db
+        .select({
+          id: activityParticipants.id,
+          activityId: activityParticipants.activityId,
+          guestName: activityParticipants.guestName,
+          memberName: members.fullName,
+          targetContribution: activityParticipants.targetContribution,
+          registrationStatus: activityParticipants.registrationStatus,
+        })
+        .from(activityParticipants)
+        .leftJoin(members, eq(activityParticipants.memberId, members.id)),
     ]);
 
-    const mergeGroups = (rows: typeof incomeGroupsRows) => {
+    const actMap = new Map(allActRows.map((a) => [a.id, a]));
+    const activeTx = allTxRows.filter((t) => t.status !== 'ditolak');
+    const approvedTx = activeTx.filter((t) => t.status === 'disetujui');
+    const pendingTx = activeTx.filter((t) => t.status === 'menunggu');
+
+    const sumByType = (list: typeof activeTx, type: 'pemasukan' | 'pengeluaran') =>
+      list.filter((t) => t.type === type).reduce((acc, t) => acc + Number(t.amount), 0);
+
+    const totalIncome = sumByType(approvedTx, 'pemasukan');
+    const totalExpense = sumByType(approvedTx, 'pengeluaran');
+    const pendingIncome = sumByType(pendingTx, 'pemasukan');
+    const pendingExpense = sumByType(pendingTx, 'pengeluaran');
+
+    const matchesPeriod = (txDate: string) => {
+      if (month && /^\d{4}-\d{2}$/.test(month)) return txDate.startsWith(month);
+      if (year && /^\d{4}$/.test(year)) return txDate.startsWith(year);
+      return true;
+    };
+
+    const periodApproved = approvedTx.filter((t) => matchesPeriod(t.txDate));
+    const periodAll = activeTx.filter((t) => matchesPeriod(t.txDate));
+    const periodIncome = sumByType(periodApproved, 'pemasukan');
+    const periodExpense = sumByType(periodApproved, 'pengeluaran');
+
+    // Monthly recap (both approved & recorded totals so pending expenses also surface clearly)
+    const monthMap = new Map<
+      string,
+      {
+        month: string;
+        income: number;
+        expense: number;
+        approvedIncome: number;
+        approvedExpense: number;
+        pendingIncome: number;
+        pendingExpense: number;
+      }
+    >();
+    for (const t of activeTx) {
+      const mKey = t.txDate.slice(0, 7);
+      if (!mKey) continue;
+      const prev = monthMap.get(mKey) ?? {
+        month: mKey,
+        income: 0,
+        expense: 0,
+        approvedIncome: 0,
+        approvedExpense: 0,
+        pendingIncome: 0,
+        pendingExpense: 0,
+      };
+      const amt = Number(t.amount);
+      if (t.type === 'pemasukan') {
+        prev.income += amt;
+        if (t.status === 'disetujui') prev.approvedIncome += amt;
+        else prev.pendingIncome += amt;
+      } else {
+        prev.expense += amt;
+        if (t.status === 'disetujui') prev.approvedExpense += amt;
+        else prev.pendingExpense += amt;
+      }
+      monthMap.set(mKey, prev);
+    }
+    const monthlyRecap = Array.from(monthMap.values())
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .slice(-12);
+
+    // Build participant status per agenda
+    const partsByActivity = new Map<
+      number,
+      Array<{
+        id: number;
+        name: string;
+        target: number;
+        paid: number;
+        pendingPaid: number;
+        paymentStatus: 'lunas' | 'sebagian' | 'belum_bayar' | 'dibatalkan';
+      }>
+    >();
+
+    for (const p of allPartRows) {
+      const act = actMap.get(p.activityId);
+      if (!act) continue;
+      const pIncome = activeTx.filter((t) => t.type === 'pemasukan' && t.participantId === p.id);
+      const confirmed = pIncome.filter((t) => t.status === 'disetujui').reduce((s, t) => s + Number(t.amount), 0);
+      const pend = pIncome.filter((t) => t.status === 'menunggu').reduce((s, t) => s + Number(t.amount), 0);
+      const recordedTotal = confirmed + pend;
+      const target = Number(p.targetContribution) > 0 ? Number(p.targetContribution) : Number(act.contributionPerPerson || 0);
+      let paymentStatus: 'lunas' | 'sebagian' | 'belum_bayar' | 'dibatalkan' = 'belum_bayar';
+      if (p.registrationStatus === 'dibatalkan') {
+        paymentStatus = 'dibatalkan';
+      } else if (target > 0 ? recordedTotal >= target : recordedTotal > 0) {
+        paymentStatus = 'lunas';
+      } else if (recordedTotal > 0) {
+        paymentStatus = 'sebagian';
+      }
+
+      const list = partsByActivity.get(p.activityId) ?? [];
+      list.push({
+        id: p.id,
+        name: p.memberName || p.guestName || 'Peserta',
+        target,
+        paid: confirmed,
+        pendingPaid: pend,
+        paymentStatus,
+      });
+      partsByActivity.set(p.activityId, list);
+    }
+
+    // Build incomeGroups and expenseGroups (including both approved & pending amounts!)
+    const buildGroups = (txType: 'pemasukan' | 'pengeluaran') => {
       const map = new Map<
         string,
         {
@@ -113,51 +195,136 @@ operationsRouter.get('/finance/summary', requireAuth, requirePermission('finance
           activityId: number | null;
           activityTitle: string | null;
           activityStatus: string | null;
+          approvedAmount: number;
+          pendingAmount: number;
           totalAmount: number;
           txCount: number;
         }
       >();
-      for (const r of rows) {
-        const key = r.activityId ? `agenda-${r.activityId}` : `cat-${r.category}`;
-        const label = r.activityId && r.activityTitle ? `Agenda: ${r.activityTitle}` : r.category;
-        const prev = map.get(key);
-        if (prev) {
-          prev.totalAmount += Number(r.totalAmount);
-          prev.txCount += Number(r.txCount);
-        } else {
-          map.set(key, {
-            key,
-            label,
-            activityId: r.activityId,
-            activityTitle: r.activityTitle,
-            activityStatus: r.activityStatus,
-            totalAmount: Number(r.totalAmount),
-            txCount: Number(r.txCount),
-          });
-        }
+      for (const t of periodAll) {
+        if (t.type !== txType) continue;
+        const act = t.activityId ? actMap.get(t.activityId) : undefined;
+        const key = t.activityId ? `agenda-${t.activityId}` : `cat-${t.category}`;
+        const label = act ? `Agenda: ${act.title}` : t.category;
+        const prev = map.get(key) ?? {
+          key,
+          label,
+          activityId: t.activityId ?? null,
+          activityTitle: act?.title ?? null,
+          activityStatus: act?.status ?? null,
+          approvedAmount: 0,
+          pendingAmount: 0,
+          totalAmount: 0,
+          txCount: 0,
+        };
+        const amt = Number(t.amount);
+        if (t.status === 'disetujui') prev.approvedAmount += amt;
+        else prev.pendingAmount += amt;
+        prev.totalAmount += amt;
+        prev.txCount += 1;
+        map.set(key, prev);
       }
       return Array.from(map.values()).sort((a, b) => b.totalAmount - a.totalAmount);
     };
 
-    const totalInc = Number(overall?.totalIncome ?? 0);
-    const totalExp = Number(overall?.totalExpense ?? 0);
+    // Category breakdowns for charts
+    const buildCategoryBreakdown = (txType: 'pemasukan' | 'pengeluaran') => {
+      const map = new Map<
+        string,
+        { category: string; approvedAmount: number; pendingAmount: number; totalAmount: number; txCount: number }
+      >();
+      for (const t of periodAll) {
+        if (t.type !== txType) continue;
+        const catLabel = t.category.startsWith('Agenda: ') ? 'Patungan Agenda' : t.category;
+        const prev = map.get(catLabel) ?? {
+          category: catLabel,
+          approvedAmount: 0,
+          pendingAmount: 0,
+          totalAmount: 0,
+          txCount: 0,
+        };
+        const amt = Number(t.amount);
+        if (t.status === 'disetujui') prev.approvedAmount += amt;
+        else prev.pendingAmount += amt;
+        prev.totalAmount += amt;
+        prev.txCount += 1;
+        map.set(catLabel, prev);
+      }
+      return Array.from(map.values()).sort((a, b) => b.totalAmount - a.totalAmount);
+    };
+
+    // Payment method breakdown
+    const pmMap = new Map<string, { method: string; income: number; expense: number; count: number }>();
+    for (const t of periodAll) {
+      const m = t.paymentMethod || 'Tunai';
+      const prev = pmMap.get(m) ?? { method: m, income: 0, expense: 0, count: 0 };
+      if (t.type === 'pemasukan') prev.income += Number(t.amount);
+      else prev.expense += Number(t.amount);
+      prev.count += 1;
+      pmMap.set(m, prev);
+    }
+
+    // Agenda summaries with participant payment visibility
+    const agendaSummaries = allActRows
+      .map((act) => {
+        const actTx = activeTx.filter((t) => t.activityId === act.id);
+        const approvedInc = sumByType(actTx.filter((t) => t.status === 'disetujui'), 'pemasukan');
+        const pendingInc = sumByType(actTx.filter((t) => t.status === 'menunggu'), 'pemasukan');
+        const approvedExp = sumByType(actTx.filter((t) => t.status === 'disetujui'), 'pengeluaran');
+        const pendingExp = sumByType(actTx.filter((t) => t.status === 'menunggu'), 'pengeluaran');
+        const pList = partsByActivity.get(act.id) ?? [];
+        const paidNames = pList.filter((p) => p.paymentStatus === 'lunas').map((p) => p.name);
+        const partialNames = pList.filter((p) => p.paymentStatus === 'sebagian').map((p) => p.name);
+        const unpaidNames = pList.filter((p) => p.paymentStatus === 'belum_bayar').map((p) => p.name);
+        const totalInc = approvedInc + pendingInc;
+        const totalExp = approvedExp + pendingExp;
+        return {
+          activityId: act.id,
+          title: act.title,
+          category: act.category,
+          status: act.status,
+          startAt: act.startAt,
+          budgetPlanned: Number(act.budgetPlanned || 0),
+          approvedIncome: approvedInc,
+          pendingIncome: pendingInc,
+          totalIncome: totalInc,
+          approvedExpense: approvedExp,
+          pendingExpense: pendingExp,
+          totalExpense: totalExp,
+          remainingBalance: totalInc - totalExp,
+          totalParticipants: pList.length,
+          lunasCount: paidNames.length,
+          sebagianCount: partialNames.length,
+          belumBayarCount: unpaidNames.length,
+          paidNames,
+          partialNames,
+          unpaidNames,
+          participants: pList,
+        };
+      })
+      .sort((a, b) => b.startAt.localeCompare(a.startAt));
 
     res.json({
-      balance: totalInc - totalExp,
-      totalIncome: totalInc,
-      totalExpense: totalExp,
-      pendingIncome: Number(overall?.pendingIncome ?? 0),
-      pendingExpense: Number(overall?.pendingExpense ?? 0),
-      pendingCount: overall?.pendingCount ?? 0,
-      periodIncome: Number(periodAgg?.income ?? 0),
-      periodExpense: Number(periodAgg?.expense ?? 0),
-      incomeGroups: mergeGroups(incomeGroupsRows),
-      expenseGroups: mergeGroups(expenseGroupsRows),
-      monthlyRecap: monthlyRecap.map((m) => ({
-        month: m.month,
-        income: Number(m.income),
-        expense: Number(m.expense),
-      })),
+      balance: totalIncome - totalExpense,
+      totalIncome,
+      totalExpense,
+      pendingIncome,
+      pendingExpense,
+      totalRecordedIncome: totalIncome + pendingIncome,
+      totalRecordedExpense: totalExpense + pendingExpense,
+      projectedBalance: totalIncome + pendingIncome - (totalExpense + pendingExpense),
+      pendingCount: pendingTx.length,
+      periodIncome,
+      periodExpense,
+      periodRecordedIncome: sumByType(periodAll, 'pemasukan'),
+      periodRecordedExpense: sumByType(periodAll, 'pengeluaran'),
+      incomeGroups: buildGroups('pemasukan'),
+      expenseGroups: buildGroups('pengeluaran'),
+      incomeByCategory: buildCategoryBreakdown('pemasukan'),
+      expenseByCategory: buildCategoryBreakdown('pengeluaran'),
+      paymentMethodBreakdown: Array.from(pmMap.values()).sort((a, b) => b.income + b.expense - (a.income + a.expense)),
+      agendaSummaries,
+      monthlyRecap,
     });
   } catch (error) {
     console.error('Finance summary error:', error);
@@ -165,7 +332,7 @@ operationsRouter.get('/finance/summary', requireAuth, requirePermission('finance
   }
 });
 
-operationsRouter.get('/finance/transactions', requireAuth, requirePermission('finance:read'), async (req, res) => {
+operationsRouter.get('/finance/transactions', optionalAuth, async (req, res) => {
   try {
     const page = Math.max(1, Number(req.query['page'] || 1));
     const limit = Math.min(100, Math.max(5, Number(req.query['limit'] || 20)));
@@ -282,24 +449,25 @@ operationsRouter.post('/finance/transactions', requireAuth, requirePermission('f
     const canApprove = hasPermission(req.authUser!.role, 'finance:approve');
     const shouldApprove = Boolean(parsed.data.autoApprove && canApprove);
 
-    const created = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       if (parsed.data.idempotencyKey) {
         const dup = await tx
           .select()
           .from(transactions)
           .where(eq(transactions.idempotencyKey, parsed.data.idempotencyKey))
           .limit(1);
-        if (dup.length > 0) return dup[0];
+        if (dup.length > 0) return { row: dup[0], orgDeficitWarning: false };
       }
 
-      if (shouldApprove && parsed.data.type === 'pengeluaran') {
+      let orgDeficitWarning = false;
+      if (parsed.data.type === 'pengeluaran') {
         const [agg] = await tx
           .select({
             balance: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'disetujui' and is_deleted = false then amount when type = 'pengeluaran' and status = 'disetujui' and is_deleted = false then -amount else 0 end), 0)::bigint`,
           })
           .from(transactions);
         if (Number(agg?.balance ?? 0) < parsed.data.amount) {
-          throw new Error('INSUFFICIENT_BALANCE');
+          orgDeficitWarning = true;
         }
       }
 
@@ -355,23 +523,19 @@ operationsRouter.post('/finance/transactions', requireAuth, requirePermission('f
         });
       }
 
-      return row;
+      return { row, orgDeficitWarning };
     });
 
     await writeAuditLog({
       req,
       action: 'CREATE_TRANSACTION',
       entityType: 'transactions',
-      entityId: created.id,
-      details: `Mencatat transaksi ${created.txCode} (${created.type}) Rp${created.amount} status=${created.status}`,
+      entityId: result.row.id,
+      details: `Mencatat transaksi ${result.row.txCode} (${result.row.type}) Rp${result.row.amount} status=${result.row.status}`,
     });
 
-    res.status(201).json({ transaction: created });
+    res.status(201).json({ transaction: result.row, orgDeficitWarning: result.orgDeficitWarning });
   } catch (error) {
-    if (error instanceof Error && error.message === 'INSUFFICIENT_BALANCE') {
-      res.status(400).json({ error: 'Saldo kas disetujui tidak mencukupi untuk pengeluaran ini.' });
-      return;
-    }
     console.error('Create transaction error:', error);
     res.status(500).json({ error: 'Gagal menyimpan transaksi kas.' });
   }
@@ -396,7 +560,7 @@ operationsRouter.patch('/finance/transactions/:id/approve', requireAuth, require
       return;
     }
 
-    const updated = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       const existingRows = await tx
         .select()
         .from(transactions)
@@ -406,6 +570,7 @@ operationsRouter.patch('/finance/transactions/:id/approve', requireAuth, require
       if (!existing) throw new Error('NOT_FOUND');
       if (existing.status !== 'menunggu') throw new Error('ALREADY_PROCESSED');
 
+      let orgDeficitWarning = false;
       if (parsed.data.decision === 'disetujui' && existing.type === 'pengeluaran') {
         const [agg] = await tx
           .select({
@@ -413,7 +578,7 @@ operationsRouter.patch('/finance/transactions/:id/approve', requireAuth, require
           })
           .from(transactions);
         if (Number(agg?.balance ?? 0) < existing.amount) {
-          throw new Error('INSUFFICIENT_BALANCE');
+          orgDeficitWarning = true;
         }
       }
 
@@ -429,18 +594,18 @@ operationsRouter.patch('/finance/transactions/:id/approve', requireAuth, require
         .where(eq(transactions.id, id))
         .returning();
 
-      return row;
+      return { row, orgDeficitWarning };
     });
 
     await writeAuditLog({
       req,
       action: 'APPROVE_TRANSACTION',
       entityType: 'transactions',
-      entityId: updated.id,
-      details: `Memutuskan transaksi ${updated.txCode} -> ${updated.status}`,
+      entityId: result.row.id,
+      details: `Memutuskan transaksi ${result.row.txCode} -> ${result.row.status}`,
     });
 
-    res.json({ transaction: updated });
+    res.json({ transaction: result.row, orgDeficitWarning: result.orgDeficitWarning });
   } catch (error) {
     if (error instanceof Error) {
       if (error.message === 'NOT_FOUND') {
@@ -449,10 +614,6 @@ operationsRouter.patch('/finance/transactions/:id/approve', requireAuth, require
       }
       if (error.message === 'ALREADY_PROCESSED') {
         res.status(400).json({ error: 'Transaksi ini sudah diproses sebelumnya.' });
-        return;
-      }
-      if (error.message === 'INSUFFICIENT_BALANCE') {
-        res.status(400).json({ error: 'Saldo kas disetujui tidak mencukupi untuk menyetujui pengeluaran ini.' });
         return;
       }
     }
@@ -490,7 +651,7 @@ operationsRouter.delete('/finance/transactions/:id', requireAuth, requirePermiss
 });
 
 // ==================== INVENTORY & LOANS ====================
-operationsRouter.get('/inventory/items', requireAuth, requirePermission('inventory:read'), async (req, res) => {
+operationsRouter.get('/inventory/items', optionalAuth, async (req, res) => {
   try {
     const search = String(req.query['search'] || '').trim();
     const condition = String(req.query['condition'] || '').trim();
@@ -637,7 +798,7 @@ operationsRouter.delete('/inventory/items/:id', requireAuth, requirePermission('
   }
 });
 
-operationsRouter.get('/inventory/loans', requireAuth, requirePermission('inventory:read'), async (_req, res) => {
+operationsRouter.get('/inventory/loans', optionalAuth, async (_req, res) => {
   try {
     const rows = await db
       .select({
@@ -803,7 +964,7 @@ operationsRouter.patch('/inventory/loans/:id/status', requireAuth, requirePermis
 });
 
 // ==================== LETTERS & ADMINISTRATION ====================
-operationsRouter.get('/letters', requireAuth, requirePermission('letters:read'), async (req, res) => {
+operationsRouter.get('/letters', optionalAuth, async (req, res) => {
   try {
     const direction = String(req.query['direction'] || '').trim();
     const search = String(req.query['search'] || '').trim();
@@ -919,11 +1080,11 @@ operationsRouter.delete('/letters/:id', requireAuth, requirePermission('letters:
 });
 
 // ==================== ANNOUNCEMENTS ====================
-operationsRouter.get('/announcements', requireAuth, requirePermission('announcements:read'), async (req: AuthRequest, res) => {
+operationsRouter.get('/announcements', optionalAuth, async (req: AuthRequest, res) => {
   try {
-    const user = req.authUser!;
-    const canManage = hasPermission(user.role, 'announcements:write');
-    const isOfficer = user.role !== 'anggota';
+    const user = req.authUser;
+    const canManage = user ? hasPermission(user.role, 'announcements:write') : false;
+    const isOfficer = Boolean(user && user.role !== 'anggota');
 
     const rows = await db
       .select()
@@ -934,7 +1095,7 @@ operationsRouter.get('/announcements', requireAuth, requirePermission('announcem
     const visible = rows.filter((a) => {
       if (!canManage && a.status !== 'dipublikasikan') return false;
       if (a.targetAudience === 'pengurus' && !isOfficer) return false;
-      if (a.targetAudience === 'divisi' && !isOfficer && a.targetDivisionId && user.divisionId !== a.targetDivisionId) {
+      if (a.targetAudience === 'divisi' && !isOfficer && a.targetDivisionId && user?.divisionId !== a.targetDivisionId) {
         return false;
       }
       return true;
@@ -1046,9 +1207,9 @@ operationsRouter.delete('/announcements/:id', requireAuth, requirePermission('an
 });
 
 // ==================== DOCUMENTATION ALBUMS ====================
-operationsRouter.get('/documentation', requireAuth, requirePermission('docs:read'), async (req: AuthRequest, res) => {
+operationsRouter.get('/documentation', optionalAuth, async (req: AuthRequest, res) => {
   try {
-    const isOfficer = req.authUser!.role !== 'anggota';
+    const isOfficer = Boolean(req.authUser && req.authUser.role !== 'anggota');
     const albums = await db
       .select()
       .from(documentationAlbums)
@@ -1082,6 +1243,8 @@ const albumSchema = z.object({
   eventDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
   visibility: z.enum(['publik_anggota', 'pengurus']).default('publik_anggota'),
   coverUrl: z.string().trim().max(500).nullable().optional(),
+  driveFolderId: z.string().trim().max(200).nullable().optional(),
+  driveFolderUrl: z.string().trim().max(500).nullable().optional(),
 });
 
 operationsRouter.post('/documentation/albums', requireAuth, requirePermission('docs:write'), async (req: AuthRequest, res) => {
@@ -1098,6 +1261,8 @@ operationsRouter.post('/documentation/albums', requireAuth, requirePermission('d
         ...parsed.data,
         activityId: parsed.data.activityId ?? null,
         coverUrl: sanitizeSafeUrl(parsed.data.coverUrl),
+        driveFolderId: parsed.data.driveFolderId ?? null,
+        driveFolderUrl: sanitizeSafeUrl(parsed.data.driveFolderUrl),
         createdBy: req.authUser!.id,
       })
       .returning();
@@ -1109,13 +1274,57 @@ operationsRouter.post('/documentation/albums', requireAuth, requirePermission('d
   }
 });
 
+operationsRouter.patch('/documentation/albums/:id', requireAuth, requirePermission('docs:write'), async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID album tidak valid.' });
+      return;
+    }
+
+    const parsed = albumSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Data pembaruan album tidak valid.' });
+      return;
+    }
+
+    const safeCover = parsed.data.coverUrl !== undefined ? sanitizeSafeUrl(parsed.data.coverUrl) : undefined;
+    const safeFolderUrl = parsed.data.driveFolderUrl !== undefined ? sanitizeSafeUrl(parsed.data.driveFolderUrl) : undefined;
+
+    const [updated] = await db
+      .update(documentationAlbums)
+      .set({
+        ...parsed.data,
+        ...(safeCover !== undefined ? { coverUrl: safeCover } : {}),
+        ...(safeFolderUrl !== undefined ? { driveFolderUrl: safeFolderUrl } : {}),
+      })
+      .where(and(eq(documentationAlbums.id, id), eq(documentationAlbums.isDeleted, false)))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Album dokumentasi tidak ditemukan.' });
+      return;
+    }
+
+    res.json({ album: updated });
+  } catch (error) {
+    console.error('Update album error:', error);
+    res.status(500).json({ error: 'Gagal memperbarui album dokumentasi.' });
+  }
+});
+
 operationsRouter.post('/documentation/albums/:id/photos', requireAuth, requirePermission('docs:write'), async (req: AuthRequest, res) => {
   try {
     const albumId = Number(req.params['id']);
     const imageUrl = sanitizeSafeUrl(String(req.body?.imageUrl || ''));
     const caption = String(req.body?.caption || '').trim();
+    const mediaType = req.body?.mediaType === 'video' ? 'video' : 'image';
+    const driveFileId = typeof req.body?.driveFileId === 'string' && req.body.driveFileId.trim() ? req.body.driveFileId.trim() : null;
+    const mimeType = typeof req.body?.mimeType === 'string' && req.body.mimeType.trim() ? req.body.mimeType.trim() : null;
+    const thumbnailUrl = sanitizeSafeUrl(req.body?.thumbnailUrl);
+
     if (!imageUrl || !caption) {
-      res.status(400).json({ error: 'Foto dan keterangan wajib diisi.' });
+      res.status(400).json({ error: 'Media dan keterangan wajib diisi.' });
       return;
     }
 
@@ -1125,19 +1334,49 @@ operationsRouter.post('/documentation/albums/:id/photos', requireAuth, requirePe
         albumId,
         imageUrl,
         caption,
+        mediaType,
+        driveFileId,
+        mimeType,
+        thumbnailUrl,
         uploadedBy: req.authUser!.id,
       })
       .returning();
 
-    await db
-      .update(documentationAlbums)
-      .set({ coverUrl: imageUrl })
-      .where(and(eq(documentationAlbums.id, albumId), sql`cover_url is null`));
+    if (mediaType === 'image') {
+      await db
+        .update(documentationAlbums)
+        .set({ coverUrl: imageUrl })
+        .where(and(eq(documentationAlbums.id, albumId), sql`cover_url is null`));
+    } else if (thumbnailUrl) {
+      await db
+        .update(documentationAlbums)
+        .set({ coverUrl: thumbnailUrl })
+        .where(and(eq(documentationAlbums.id, albumId), sql`cover_url is null`));
+    }
 
     res.status(201).json({ photo });
   } catch (error) {
-    console.error('Upload album photo error:', error);
-    res.status(500).json({ error: 'Gagal menambahkan foto ke album.' });
+    console.error('Upload album media error:', error);
+    res.status(500).json({ error: 'Gagal menambahkan media ke album.' });
+  }
+});
+
+operationsRouter.delete('/documentation/photos/:id', requireAuth, requirePermission('docs:write'), async (req, res) => {
+  try {
+    const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID media tidak valid.' });
+      return;
+    }
+    const [deletedPhoto] = await db
+      .delete(documentationPhotos)
+      .where(eq(documentationPhotos.id, id))
+      .returning();
+
+    res.json({ ok: true, deletedPhoto: deletedPhoto ?? null });
+  } catch (error) {
+    console.error('Delete photo error:', error);
+    res.status(500).json({ error: 'Gagal menghapus media dokumentasi.' });
   }
 });
 
@@ -1153,7 +1392,7 @@ operationsRouter.delete('/documentation/albums/:id', requireAuth, requirePermiss
 });
 
 // ==================== UNIFIED CALENDAR ====================
-operationsRouter.get('/calendar', requireAuth, requirePermission('calendar:read'), async (_req, res) => {
+operationsRouter.get('/calendar', optionalAuth, async (_req, res) => {
   try {
     const [events, acts, loans] = await Promise.all([
       db.select().from(calendarEvents).orderBy(calendarEvents.startAt),
@@ -1201,6 +1440,7 @@ operationsRouter.get('/calendar', requireAuth, requirePermission('calendar:read'
         source: 'activities' as const,
         title: a.title,
         category: 'kegiatan',
+        status: a.status,
         startAt: a.startAt,
         endAt: a.endAt,
         location: a.location,
@@ -1270,7 +1510,7 @@ operationsRouter.delete('/calendar/:id', requireAuth, requirePermission('calenda
 });
 
 // ==================== REPORTS & STATISTICS ====================
-operationsRouter.get('/reports/overview', requireAuth, requirePermission('reports:read'), async (req, res) => {
+operationsRouter.get('/reports/overview', optionalAuth, async (req, res) => {
   try {
     const year = String(req.query['year'] || new Date().getFullYear()).trim();
 

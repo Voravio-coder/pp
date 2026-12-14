@@ -1,6 +1,6 @@
 import { authFetch, clearGoogleAccessToken, getGoogleAccessToken } from './firebase';
 
-const SPREADSHEET_TITLE = 'KARANG TARUNA — FINANCIAL RECORDS';
+const SPREADSHEET_TITLE = 'KUMPULAN REMAJA RT 11 RW 12 — FINANCIAL RECORDS';
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
 
@@ -202,8 +202,8 @@ async function getOrCreateSpreadsheet(
 function buildOrgSummaryRows(bundle: SyncBundleResponse): Array<Array<string | number>> {
   const org = bundle.orgSettings;
   const rows: Array<Array<string | number>> = [
-    ['KARANG TARUNA — LAPORAN KEUANGAN TERPADU'],
-    ['Organisasi', org?.orgName || 'Karang Taruna', 'Unit', org?.subUnit || '-'],
+    ['KUMPULAN REMAJA RT 11 / RW 12 — LAPORAN KEUANGAN TERPADU'],
+    ['Organisasi', org?.orgName || 'Kumpulan Remaja', 'Unit', org?.subUnit || 'RT 11 / RW 12 Taman Edelweiss'],
     ['Periode', org?.activePeriod || '-', 'Terakhir Sinkron', new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })],
     [],
     ['RINGKASAN KAS ORGANISASI (TRANSAKSI DISETUJUI)'],
@@ -486,6 +486,99 @@ export async function syncFinancialRecordsToGoogleSheets(options?: {
     if (!writeRes.ok) {
       const errText = await writeRes.text();
       throw new Error(`Gagal menulis data ke Google Sheets: ${errText}`);
+    }
+
+    // Apply clean formatting (headers, Rp currency format, auto-resize columns)
+    try {
+      const refreshedMetaRes = await googleFetch(
+        `${SHEETS_API}/${spreadsheetId}?fields=sheets(properties(sheetId,title))`,
+        token,
+      );
+      if (refreshedMetaRes.ok) {
+        const refreshedMeta = (await refreshedMetaRes.json()) as SpreadsheetMetadata;
+        const sheetIdByTitle = new Map(refreshedMeta.sheets.map((s) => [s.properties.title, s.properties.sheetId]));
+        const formatRequests: Array<Record<string, unknown>> = [];
+
+        const txSheetId = sheetIdByTitle.get('Semua Transaksi');
+        if (txSheetId !== undefined) {
+          formatRequests.push(
+            {
+              repeatCell: {
+                range: { sheetId: txSheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 13 },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.118, green: 0.227, blue: 0.204 },
+                    textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
+                    horizontalAlignment: 'LEFT',
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)',
+              },
+            },
+            {
+              repeatCell: {
+                range: { sheetId: txSheetId, startRowIndex: 1, endRowIndex: 1000, startColumnIndex: 9, endColumnIndex: 10 },
+                cell: {
+                  userEnteredFormat: {
+                    numberFormat: { type: 'CURRENCY', pattern: '"Rp"#,##0' },
+                  },
+                },
+                fields: 'userEnteredFormat.numberFormat',
+              },
+            },
+          );
+        }
+
+        const summarySheetId = sheetIdByTitle.get('Ringkasan Organisasi');
+        if (summarySheetId !== undefined) {
+          formatRequests.push(
+            {
+              repeatCell: {
+                range: { sheetId: summarySheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 11 },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.118, green: 0.227, blue: 0.204 },
+                    textFormat: { bold: true, fontSize: 11, foregroundColor: { red: 1, green: 1, blue: 1 } },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat)',
+              },
+            },
+            {
+              repeatCell: {
+                range: { sheetId: summarySheetId, startRowIndex: 11, endRowIndex: 12, startColumnIndex: 0, endColumnIndex: 11 },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.945, green: 0.937, blue: 0.914 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat)',
+              },
+            },
+          );
+        }
+
+        for (const tab of requiredTabs) {
+          const sid = sheetIdByTitle.get(tab.title);
+          if (sid !== undefined) {
+            formatRequests.push({
+              autoResizeDimensions: {
+                dimensions: { sheetId: sid, dimension: 'COLUMNS', startIndex: 0, endIndex: 13 },
+              },
+            });
+          }
+        }
+
+        if (formatRequests.length > 0) {
+          await googleFetch(`${SHEETS_API}/${spreadsheetId}:batchUpdate`, token, {
+            method: 'POST',
+            body: JSON.stringify({ requests: formatRequests }),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Non-fatal styling error
     }
 
     const totalRows = requiredTabs.reduce((acc, t) => acc + t.values.length, 0);

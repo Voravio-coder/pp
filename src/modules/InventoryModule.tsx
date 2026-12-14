@@ -27,6 +27,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { exportTableToPDF, formatDateId, formatRupiah } from '../lib/export';
 import { authFetch } from '../lib/firebase';
+import { getJakartaToday } from '../shared/datetime';
 
 interface InventoryItem {
   id: number;
@@ -72,8 +73,8 @@ const EMPTY_ITEM = {
   category: 'Perlengkapan Acara',
   quantity: '1',
   condition: 'baik' as InventoryItem['condition'],
-  storageLocation: 'Gudang Balai Warga RW 05',
-  purchaseDate: new Date().toISOString().slice(0, 10),
+  storageLocation: 'Sekretariat RT 11 / RW 12 Taman Edelweiss',
+  purchaseDate: getJakartaToday(),
   purchasePrice: '500000',
   picMemberId: '',
   photoUrl: '',
@@ -104,7 +105,7 @@ export function InventoryModule() {
     itemId: '',
     borrowerName: user?.displayName || '',
     quantity: '1',
-    loanDate: new Date().toISOString().slice(0, 10),
+    loanDate: getJakartaToday(),
     dueDate: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
     purpose: '',
   });
@@ -152,7 +153,8 @@ export function InventoryModule() {
     setEditingItem(null);
     setItemForm({
       ...EMPTY_ITEM,
-      itemCode: `INV-KT-${String(items.length + 1).padStart(3, '0')}`,
+      purchaseDate: getJakartaToday(),
+      itemCode: `INV-KR-${String(items.length + 1).padStart(3, '0')}`,
     });
     setItemFormOpen(true);
   }
@@ -279,7 +281,7 @@ export function InventoryModule() {
         COND_META[i.condition]?.label || i.condition,
         i.storageLocation,
       ]),
-      filename: 'laporan-inventaris-karang-taruna',
+      filename: 'laporan-inventaris-kumpulan-remaja',
     });
   }
 

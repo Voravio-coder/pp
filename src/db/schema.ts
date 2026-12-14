@@ -304,6 +304,8 @@ export const documentationAlbums = pgTable('documentation_albums', {
   eventDate: text('event_date').notNull(),
   visibility: text('visibility').notNull().default('publik_anggota'), // 'publik_anggota' | 'pengurus'
   coverUrl: text('cover_url'),
+  driveFolderId: text('drive_folder_id'),
+  driveFolderUrl: text('drive_folder_url'),
   createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
   isDeleted: boolean('is_deleted').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -316,6 +318,10 @@ export const documentationPhotos = pgTable('documentation_photos', {
     .notNull(),
   imageUrl: text('image_url').notNull(),
   caption: text('caption').notNull(),
+  mediaType: text('media_type').notNull().default('image'), // 'image' | 'video'
+  driveFileId: text('drive_file_id'),
+  mimeType: text('mime_type'),
+  thumbnailUrl: text('thumbnail_url'),
   uploadedBy: integer('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

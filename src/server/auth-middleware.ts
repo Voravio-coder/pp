@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { auditLogs, loginHistory, users } from '../db/schema.ts';
+import { auditLogs, loginHistory, orgSettings, users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { hasPermission, isValidRole, type Permission, type UserRole } from '../shared/rbac.ts';
 import { getClientIp, parseCookieValue, verifyLocalSessionToken } from './security.ts';
@@ -22,7 +22,7 @@ export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
 }
 
-const OWNER_ADMIN_EMAIL = (process.env['SUPER_ADMIN_EMAIL'] || 'voravio.official@gmail.com').toLowerCase();
+const OWNER_ADMIN_EMAIL = (process.env['SUPER_ADMIN_EMAIL'] || 'francescoramadhan48@gmail.com').toLowerCase();
 
 export async function syncFirebaseUser(params: {
   uid: string;
@@ -111,6 +111,13 @@ export async function syncFirebaseUser(params: {
       memberId: updated.memberId,
       divisionId: updated.divisionId,
     };
+  }
+
+  const settingsRows = await db.select().from(orgSettings).limit(1);
+  const allowRegistration = settingsRows[0]?.allowRegistration ?? false;
+
+  if (normalizedEmail !== OWNER_ADMIN_EMAIL && !allowRegistration) {
+    throw new Error('UNREGISTERED_OFFICER:Akun Google ini belum terdaftar sebagai pengurus Kumpulan Remaja.');
   }
 
   // Determine initial role: super_admin if owner email or no super_admin exists yet
@@ -215,6 +222,29 @@ export async function authenticateToken(token: string): Promise<AuthenticatedUse
     avatarUrl: decoded.picture || null,
     recordLogin: false,
   });
+}
+
+export async function optionalAuth(req: AuthRequest, _res: Response, next: NextFunction): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization;
+    let token: string | null = null;
+
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice('Bearer '.length).trim();
+    } else {
+      token = parseCookieValue(req.headers.cookie, 'st_session');
+    }
+
+    if (token) {
+      const user = await authenticateToken(token);
+      if (user) {
+        req.authUser = user;
+      }
+    }
+  } catch {
+    // Ignore invalid/expired optional tokens and proceed in read-only guest mode
+  }
+  next();
 }
 
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {

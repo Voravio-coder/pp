@@ -23,10 +23,12 @@ import {
 import { hasPermission, isValidRole, USER_ROLES } from '../../shared/rbac.ts';
 import {
   type AuthRequest,
+  optionalAuth,
   requireAuth,
   requirePermission,
   writeAuditLog,
 } from '../auth-middleware.ts';
+import { ensureInitialOrgData } from '../seed.ts';
 import {
   hashResetToken,
   resolveSafeUploadPath,
@@ -36,11 +38,12 @@ import {
 
 export const coreRouter = Router();
 
-coreRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
+coreRouter.get('/dashboard', optionalAuth, async (req: AuthRequest, res) => {
   try {
-    const user = req.authUser!;
-    const canViewFinance = hasPermission(user.role, 'finance:read');
-    const canViewMembersPii = hasPermission(user.role, 'members:read_pii');
+    await ensureInitialOrgData();
+    const user = req.authUser;
+    const canViewFinance = user ? hasPermission(user.role, 'finance:read') : true;
+    const canViewMembersPii = user ? hasPermission(user.role, 'members:read_pii') : false;
 
     const [memberStats] = await db
       .select({
@@ -161,18 +164,26 @@ coreRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
     const allNotifs = await db
       .select()
       .from(notifications)
-      .where(or(isNull(notifications.targetUserId), eq(notifications.targetUserId, user.id)))
+      .where(
+        user
+          ? or(isNull(notifications.targetUserId), eq(notifications.targetUserId, user.id))
+          : isNull(notifications.targetUserId),
+      )
       .orderBy(desc(notifications.createdAt))
       .limit(20);
 
-    const readRows = await db
-      .select({ notificationId: notificationReads.notificationId })
-      .from(notificationReads)
-      .where(eq(notificationReads.userId, user.id));
+    const readRows = user
+      ? await db
+          .select({ notificationId: notificationReads.notificationId })
+          .from(notificationReads)
+          .where(eq(notificationReads.userId, user.id))
+      : [];
     const readSet = new Set(readRows.map((r) => r.notificationId));
 
-    const visibleNotifs = allNotifs.filter(
-      (n) => !n.targetRole || n.targetRole === user.role || user.role === 'super_admin',
+    const visibleNotifs = allNotifs.filter((n) =>
+      user
+        ? !n.targetRole || n.targetRole === user.role || user.role === 'super_admin'
+        : !n.targetRole,
     );
     const unreadNotifications = visibleNotifs.filter((n) => !readSet.has(n.id)).slice(0, 6);
 
@@ -201,29 +212,40 @@ coreRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
 });
 
 // Notifications
-coreRouter.get('/notifications', requireAuth, async (req: AuthRequest, res) => {
+coreRouter.get('/notifications', optionalAuth, async (req: AuthRequest, res) => {
   try {
-    const user = req.authUser!;
+    await ensureInitialOrgData();
+    const user = req.authUser;
     const rows = await db
       .select()
       .from(notifications)
-      .where(or(isNull(notifications.targetUserId), eq(notifications.targetUserId, user.id)))
+      .where(
+        user
+          ? or(isNull(notifications.targetUserId), eq(notifications.targetUserId, user.id))
+          : isNull(notifications.targetUserId),
+      )
       .orderBy(desc(notifications.createdAt))
       .limit(50);
 
-    const readRows = await db
-      .select({ notificationId: notificationReads.notificationId })
-      .from(notificationReads)
-      .where(eq(notificationReads.userId, user.id));
+    const readRows = user
+      ? await db
+          .select({ notificationId: notificationReads.notificationId })
+          .from(notificationReads)
+          .where(eq(notificationReads.userId, user.id))
+      : [];
     const readSet = new Set(readRows.map((r) => r.notificationId));
 
     const filtered = rows
-      .filter((n) => !n.targetRole || n.targetRole === user.role || user.role === 'super_admin')
-      .map((n) => ({ ...n, isRead: readSet.has(n.id) }));
+      .filter((n) =>
+        user
+          ? !n.targetRole || n.targetRole === user.role || user.role === 'super_admin'
+          : !n.targetRole,
+      )
+      .map((n) => ({ ...n, isRead: user ? readSet.has(n.id) : true }));
 
     res.json({
       notifications: filtered,
-      unreadCount: filtered.filter((n) => !n.isRead).length,
+      unreadCount: user ? filtered.filter((n) => !n.isRead).length : 0,
     });
   } catch (error) {
     console.error('Failed to fetch notifications:', error);
@@ -318,7 +340,7 @@ coreRouter.post('/upload', requireAuth, (req: AuthRequest, res) => {
   });
 });
 
-coreRouter.get('/files/:filename', requireAuth, (req, res) => {
+coreRouter.get('/files/:filename', optionalAuth, (req, res) => {
   const filename = req.params['filename'] ?? '';
   const safePath = resolveSafeUploadPath(filename);
   if (!safePath || !fs.existsSync(safePath)) {
@@ -491,8 +513,9 @@ coreRouter.get('/admin/audit-logs', requireAuth, requirePermission('audit:read')
 });
 
 // Organization settings
-coreRouter.get('/settings', requireAuth, async (_req, res) => {
+coreRouter.get('/settings', optionalAuth, async (_req, res) => {
   try {
+    await ensureInitialOrgData();
     const rows = await db.select().from(orgSettings).limit(1);
     res.json({ settings: rows[0] ?? null });
   } catch (error) {

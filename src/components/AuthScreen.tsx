@@ -81,10 +81,10 @@ export function AuthScreen() {
               src={orgConfig.emblemUrl}
               alt={orgConfig.orgName}
               className="w-12 h-12 rounded-lg object-cover border border-white/20 bg-white"
-              fallbackText="KT"
+              fallbackText="KR"
             />
             <div>
-              <p className="font-display text-lg font-bold tracking-tight">SaktiTaruna</p>
+              <p className="font-display text-lg font-bold tracking-tight">Kumpulan Remaja</p>
               <p className="text-xs text-white/75">
                 {orgConfig.orgName} · Periode {orgConfig.activePeriod}
               </p>

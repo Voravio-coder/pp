@@ -9,7 +9,9 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   History,
+  Loader2,
   Lock,
   MapPin,
   Pencil,
@@ -18,13 +20,22 @@ import {
   ShieldCheck,
   TrendingDown,
   TrendingUp,
+  Upload,
   UserPlus,
   Users,
   Wallet,
 } from 'lucide-react';
+import { DonutChart } from '../components/FinanceCharts';
 import { GoogleSheetsSyncBar } from '../components/GoogleSheetsSyncBar';
 import {
+  GoogleWorkspaceButton,
+  MediaLightboxModal,
+  MediaThumbnailCard,
+  type MediaItemData,
+} from '../components/MediaPlayer';
+import {
   Button,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   FileUploader,
@@ -48,6 +59,11 @@ import {
   formatRupiah,
 } from '../lib/export';
 import { authFetch, getGoogleAccessToken } from '../lib/firebase';
+import {
+  deleteDriveFile,
+  ensureAgendaDriveFolder,
+  uploadMediaToDrive,
+} from '../lib/google-drive';
 import { syncFinancialRecordsToGoogleSheets } from '../lib/google-sheets';
 import { getJakartaToday } from '../shared/datetime';
 
@@ -118,7 +134,9 @@ export interface AgendaFinanceBundle {
     description: string;
     eventDate: string;
     coverUrl: string | null;
-    photos: Array<{ id: number; imageUrl: string; caption: string }>;
+    driveFolderId?: string | null;
+    driveFolderUrl?: string | null;
+    photos: Array<MediaItemData>;
   }>;
   analytics: {
     totalParticipants: number;
@@ -148,7 +166,13 @@ export interface AgendaFinanceBundle {
       cumulativeIncome: number;
       cumulativeExpense: number;
     }>;
-    expenseByCategory: Array<{ category: string; amount: number }>;
+    expenseByCategory: Array<{
+      category: string;
+      amount: number;
+      approvedAmount?: number;
+      pendingAmount?: number;
+      totalAmount?: number;
+    }>;
   };
 }
 
@@ -222,7 +246,8 @@ export function AgendaDetailWorkspace({
   onBack: () => void;
   onEditAgenda?: () => void;
 }) {
-  const { can, orgConfig, user } = useAuth();
+  const { can, orgConfig, user, workspaceConnected, connectGoogleWorkspace, markWorkspaceDisconnected } =
+    useAuth();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<DetailTab>('ringkasan');
@@ -289,12 +314,18 @@ export function AgendaDetailWorkspace({
   const [completeSummary, setCompleteSummary] = useState('');
   const [completing, setCompleting] = useState(false);
 
-  // Quick Add Album/Photo on Documentation tab
+  // Documentation & Google Drive Media state
   const [albumOpen, setAlbumOpen] = useState(false);
   const [albumTitle, setAlbumTitle] = useState('');
   const [albumDesc, setAlbumDesc] = useState('');
   const [albumCover, setAlbumCover] = useState('');
   const [savingAlbum, setSavingAlbum] = useState(false);
+  const [connectingDrive, setConnectingDrive] = useState(false);
+  const [uploadingAlbumId, setUploadingAlbumId] = useState<number | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStatusText, setUploadStatusText] = useState('');
+  const [previewMedia, setPreviewMedia] = useState<MediaItemData | null>(null);
+  const [deleteMediaTarget, setDeleteMediaTarget] = useState<MediaItemData | null>(null);
 
   const loadBundle = useCallback(async () => {
     setLoading(true);
@@ -507,14 +538,15 @@ export function AgendaDetailWorkspace({
       const json = (await res.json()) as {
         error?: string;
         agendaDeficitWarning?: boolean;
+        orgDeficitWarning?: boolean;
       };
       if (!res.ok) throw new Error(json.error || 'Gagal mencatat pengeluaran.');
 
       showToast(
-        json.agendaDeficitWarning
-          ? 'Pengeluaran dicatat ke Uang Kas. Peringatan: dana agenda mengalami kekurangan dana.'
+        json.agendaDeficitWarning || json.orgDeficitWarning
+          ? 'Pengeluaran dicatat ke Uang Kas (saldo minus — tercatat sebagai defisit kas).'
           : 'Pengeluaran agenda berhasil dicatat & masuk ke Uang Kas',
-        json.agendaDeficitWarning ? 'info' : 'success',
+        json.agendaDeficitWarning || json.orgDeficitWarning ? 'info' : 'success',
       );
       setExpOpen(false);
       await tryBackgroundSheetsSync();
@@ -657,6 +689,138 @@ export function AgendaDetailWorkspace({
     }
   }
 
+  async function handleConnectDrive() {
+    setConnectingDrive(true);
+    try {
+      await connectGoogleWorkspace();
+      showToast('Google Drive terhubung. Media akan diunggah otomatis ke folder agenda.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive', 'error');
+    } finally {
+      setConnectingDrive(false);
+    }
+  }
+
+  async function handleAlbumMediaUpload(
+    album: AgendaFinanceBundle['albums'][number],
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setUploadingAlbumId(album.id);
+    try {
+      let folderId = album.driveFolderId || null;
+
+      if (workspaceConnected) {
+        setUploadStatusText('Menyiapkan folder agenda di Google Drive...');
+        setUploadProgress(5);
+        const folder = await ensureAgendaDriveFolder(album.title, folderId);
+        if (folder.folderId !== folderId) {
+          folderId = folder.folderId;
+          await authFetch(`/api/documentation/albums/${album.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              driveFolderId: folder.folderId,
+              driveFolderUrl: folder.folderUrl,
+            }),
+          });
+        }
+      }
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const caption = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+
+        if (workspaceConnected && folderId) {
+          setUploadStatusText(`Mengunggah ke Google Drive (${i + 1}/${files.length}): ${file.name}`);
+          const uploaded = await uploadMediaToDrive({
+            file,
+            folderId,
+            onProgress: (pct) => setUploadProgress(pct),
+          });
+          const saveRes = await authFetch(`/api/documentation/albums/${album.id}/photos`, {
+            method: 'POST',
+            body: JSON.stringify({
+              imageUrl: uploaded.imageUrl,
+              caption,
+              mediaType: uploaded.mediaType,
+              driveFileId: uploaded.driveFileId,
+              mimeType: uploaded.mimeType,
+              thumbnailUrl: uploaded.thumbnailUrl,
+            }),
+          });
+          if (!saveRes.ok) throw new Error('Gagal menyimpan metadata media Drive.');
+        } else {
+          if (file.size > 50 * 1024 * 1024) {
+            throw new Error(
+              `Ukuran ${file.name} melebihi batas unggahan lokal 50 MB. Hubungkan Google Drive untuk file besar.`,
+            );
+          }
+          setUploadStatusText(`Mengunggah media (${i + 1}/${files.length}): ${file.name}`);
+          setUploadProgress(40);
+          const fd = new FormData();
+          fd.append('file', file);
+          const upRes = await authFetch('/api/upload', { method: 'POST', body: fd });
+          const upJson = (await upRes.json()) as { url?: string; error?: string };
+          if (!upRes.ok || !upJson.url) throw new Error(upJson.error || 'Gagal mengunggah media.');
+
+          setUploadProgress(85);
+          const isVid = file.type.startsWith('video/');
+          const saveRes = await authFetch(`/api/documentation/albums/${album.id}/photos`, {
+            method: 'POST',
+            body: JSON.stringify({
+              imageUrl: upJson.url,
+              caption,
+              mediaType: isVid ? 'video' : 'image',
+              mimeType: file.type || null,
+            }),
+          });
+          if (!saveRes.ok) throw new Error('Gagal menyimpan media ke album.');
+        }
+      }
+
+      showToast(
+        workspaceConnected
+          ? `${files.length} foto/video diunggah ke Google Drive & siap diputar di website`
+          : `${files.length} media berhasil ditambahkan ke album`,
+        'success',
+      );
+      await loadBundle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengunggah media';
+      if (msg === 'GOOGLE_TOKEN_EXPIRED' || msg === 'GOOGLE_NOT_CONNECTED') {
+        markWorkspaceDisconnected();
+        showToast('Sesi Google Drive berakhir. Klik Hubungkan Google Drive untuk melanjutkan.', 'error');
+      } else {
+        showToast(msg, 'error');
+      }
+    } finally {
+      setUploadingAlbumId(null);
+      setUploadProgress(null);
+      setUploadStatusText('');
+    }
+  }
+
+  async function handleDeleteMedia() {
+    if (!deleteMediaTarget) return;
+    try {
+      if (deleteMediaTarget.driveFileId && workspaceConnected) {
+        await deleteDriveFile(deleteMediaTarget.driveFileId);
+      }
+      const res = await authFetch(`/api/documentation/photos/${deleteMediaTarget.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error('Gagal menghapus media.');
+      showToast('Media dokumentasi dihapus', 'success');
+      setDeleteMediaTarget(null);
+      await loadBundle();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus media', 'error');
+    }
+  }
+
   function handleExportAgendaPDF() {
     if (!bundle) return;
     const { activity, analytics, participants, expenseTransactions } = bundle;
@@ -748,7 +912,15 @@ export function AgendaDetailWorkspace({
     1,
     ...analytics.timeline.map((t) => Math.max(t.cumulativeIncome, t.cumulativeExpense)),
   );
-  const maxExpenseCatVal = Math.max(1, ...analytics.expenseByCategory.map((c) => c.amount));
+  const expenseSlices = analytics.expenseByCategory.map((c) => ({
+    label: c.category,
+    value: c.totalAmount ?? c.amount,
+    approvedValue: c.approvedAmount ?? c.amount,
+    pendingValue: c.pendingAmount ?? 0,
+  }));
+  const paidParticipants = participants.filter((p) => p.paymentStatus === 'lunas');
+  const partialParticipants = participants.filter((p) => p.paymentStatus === 'sebagian');
+  const unpaidParticipants = participants.filter((p) => p.paymentStatus === 'belum_bayar');
 
   return (
     <div className="space-y-5">
@@ -966,7 +1138,8 @@ export function AgendaDetailWorkspace({
                   -{formatRupiah(analytics.totalExpense)}
                 </p>
                 <p className="text-[11px] text-[#5C6770] mt-1">
-                  {analytics.expenseCount} pos pengeluaran disetujui
+                  {analytics.expenseCount} pos disetujui
+                  {analytics.pendingExpense > 0 && ` · ${formatRupiah(analytics.pendingExpense)} menunggu`}
                 </p>
               </div>
               <div className="bg-white border border-[#E4E2DC] rounded-lg p-5">
@@ -1079,6 +1252,124 @@ export function AgendaDetailWorkspace({
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Inline Siapa yang Sudah Bayar Summary */}
+          <div className="bg-white border border-[#E4E2DC] rounded-lg p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E4E2DC]">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#182026]">
+                  Status Pembayaran Peserta (Siapa Sudah Bayar)
+                </h3>
+                <p className="text-xs text-[#5C6770] mt-0.5">
+                  Pantau langsung anggota/peserta yang sudah lunas, mencicil sebagian, atau belum membayar.
+                </p>
+              </div>
+              <Button type="button" variant="outline" size="sm" onClick={() => setActiveTab('pembayaran')}>
+                Kelola Semua Peserta ({participants.length})
+              </Button>
+            </div>
+
+            {participants.length === 0 ? (
+              <p className="text-xs text-[#5C6770]">
+                Belum ada peserta terdaftar pada agenda ini. Klik <strong>Tambah Peserta</strong> untuk mulai mendata kontribusi.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg p-3.5 space-y-2">
+                  <p className="text-xs font-bold text-[#15803D]">
+                    Sudah Lunas ({paidParticipants.length})
+                  </p>
+                  {paidParticipants.length === 0 ? (
+                    <p className="text-xs text-[#5C6770]">Belum ada peserta lunas.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {paidParticipants.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 text-xs bg-white border border-[#DCFCE7] rounded px-2.5 py-1.5"
+                        >
+                          <span className="font-medium text-[#182026] truncate">{p.displayName}</span>
+                          <span className="font-mono tabular-nums font-semibold text-[#15803D] shrink-0">
+                            {formatRupiah(p.confirmedPaid)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-3.5 space-y-2">
+                  <p className="text-xs font-bold text-[#B45309]">
+                    Bayar Sebagian / Cicil ({partialParticipants.length})
+                  </p>
+                  {partialParticipants.length === 0 ? (
+                    <p className="text-xs text-[#5C6770]">Tidak ada pembayaran sebagian.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {partialParticipants.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 text-xs bg-white border border-[#FDE68A] rounded px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#182026] truncate">{p.displayName}</p>
+                            <p className="font-mono tabular-nums text-[10px] text-[#B45309]">
+                              {formatRupiah(p.confirmedPaid)} / {formatRupiah(p.targetContribution)}
+                            </p>
+                          </div>
+                          {canWriteAgendaFinance && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openPaymentModal(p.id)}
+                            >
+                              Cicil
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-[#FAF9F6] border border-[#E4E2DC] rounded-lg p-3.5 space-y-2">
+                  <p className="text-xs font-bold text-[#182026]">
+                    Belum Membayar ({unpaidParticipants.length})
+                  </p>
+                  {unpaidParticipants.length === 0 ? (
+                    <p className="text-xs text-[#15803D]">Seluruh peserta telah melakukan pembayaran.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {unpaidParticipants.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 text-xs bg-white border border-[#E4E2DC] rounded px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#182026] truncate">{p.displayName}</p>
+                            <p className="font-mono tabular-nums text-[10px] text-[#5C6770]">
+                              Target {formatRupiah(p.targetContribution)}
+                            </p>
+                          </div>
+                          {canWriteAgendaFinance && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => openPaymentModal(p.id)}
+                            >
+                              Bayar
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1453,36 +1744,15 @@ export function AgendaDetailWorkspace({
               )}
             </div>
 
-            {/* Expense Breakdown by Category */}
-            <div className="lg:col-span-5 bg-white border border-[#E4E2DC] rounded-lg p-5 space-y-4">
-              <div>
-                <h3 className="font-display text-base font-semibold text-[#182026]">
-                  Komposisi Pengeluaran per Kategori
-                </h3>
-                <p className="text-xs text-[#5C6770]">Distribusi penggunaan dana agenda</p>
-              </div>
-              {analytics.expenseByCategory.length === 0 ? (
-                <p className="text-xs text-[#5C6770] py-8 text-center">Belum ada pengeluaran disetujui.</p>
-              ) : (
-                <div className="space-y-3">
-                  {analytics.expenseByCategory.map((cat) => (
-                    <div key={cat.category} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-[#182026]">{cat.category}</span>
-                        <span className="font-mono tabular-nums font-semibold text-[#182026]">
-                          {formatRupiah(cat.amount)}
-                        </span>
-                      </div>
-                      <div className="w-full h-2.5 bg-[#EFECE5] rounded overflow-hidden">
-                        <div
-                          className="h-full bg-[#A91D22]"
-                          style={{ width: `${Math.round((cat.amount / maxExpenseCatVal) * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+            {/* Expense Breakdown by Category — Interactive Donut */}
+            <div className="lg:col-span-5">
+              <DonutChart
+                title="Komposisi Pengeluaran per Kategori"
+                subtitle="Distribusi penggunaan dana agenda (disetujui & menunggu)"
+                slices={expenseSlices}
+                centerLabel="Total Belanja"
+                emptyText="Belum ada pengeluaran yang tercatat pada agenda ini."
+              />
             </div>
           </div>
 
@@ -1528,58 +1798,129 @@ export function AgendaDetailWorkspace({
       {/* ==================== TAB 5: DOKUMENTASI ==================== */}
       {activeTab === 'dokumentasi' && (
         <div className="space-y-4">
-          <div className="bg-white border border-[#E4E2DC] rounded-lg p-4 flex items-center justify-between gap-3">
+          <div className="bg-white border border-[#E4E2DC] rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h3 className="font-display text-base font-semibold text-[#182026]">
-                Dokumentasi Kegiatan Terkait
+                Dokumentasi Foto & Video Kegiatan
               </h3>
               <p className="text-xs text-[#5C6770]">
-                Foto sampul dan album dokumentasi yang terhubung ke agenda {activity.title}
+                Unggah foto atau video langsung ke Google Drive folder agenda ini dan putar secara real time di website.
               </p>
             </div>
-            {can('docs:write') && (
-              <Button type="button" size="sm" onClick={() => setAlbumOpen(true)}>
-                <Plus className="w-3.5 h-3.5" />
-                Tambah Album Dokumentasi
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {can('docs:write') &&
+                (workspaceConnected ? (
+                  <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] text-xs font-semibold text-[#15803D]">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Google Drive Terhubung
+                  </span>
+                ) : (
+                  <GoogleWorkspaceButton
+                    label="Hubungkan Google Drive"
+                    loading={connectingDrive}
+                    onClick={handleConnectDrive}
+                  />
+                ))}
+              {can('docs:write') && (
+                <Button type="button" size="sm" onClick={() => setAlbumOpen(true)}>
+                  <Plus className="w-3.5 h-3.5" />
+                  Tambah Album Dokumentasi
+                </Button>
+              )}
+            </div>
           </div>
 
           {albums.length === 0 ? (
             <EmptyState
               title="Belum ada album dokumentasi"
-              description="Tambahkan album dokumentasi untuk mengarsipkan foto kegiatan ini."
+              description="Tambahkan album dokumentasi untuk mengarsipkan foto dan video kegiatan ini."
               actionLabel={can('docs:write') ? 'Buat Album Dokumentasi' : undefined}
               onAction={can('docs:write') ? () => setAlbumOpen(true) : undefined}
             />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-4">
               {albums.map((alb) => (
                 <div key={alb.id} className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
-                  {alb.coverUrl && (
-                    <SafeImage
-                      src={alb.coverUrl}
-                      alt={alb.title}
-                      className="w-full h-44 object-cover border-b border-[#E4E2DC]"
-                      fallbackText="Album"
-                    />
-                  )}
-                  <div className="p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[#5C6770]">
-                      <span>{formatDateId(alb.eventDate)}</span>
-                      <span className="font-mono">{alb.photos.length} foto</span>
+                  <div className="p-4 border-b border-[#E4E2DC] flex flex-col md:flex-row md:items-center justify-between gap-3 bg-[#FAF9F6]">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#5C6770]">
+                        <span className="font-mono">{formatDateId(alb.eventDate)}</span>
+                        <span>·</span>
+                        <span className="font-mono font-semibold text-[#182026]">
+                          {alb.photos.length} media
+                        </span>
+                        {alb.driveFolderUrl && (
+                          <a
+                            href={alb.driveFolderUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[#15803D] hover:underline font-medium"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            Folder Drive Agenda
+                          </a>
+                        )}
+                      </div>
+                      <h4 className="font-display text-sm md:text-base font-bold text-[#182026] mt-0.5">
+                        {alb.title}
+                      </h4>
+                      <p className="text-xs text-[#5C6770] mt-0.5">{alb.description}</p>
                     </div>
-                    <h4 className="font-display text-sm font-bold text-[#182026]">{alb.title}</h4>
-                    <p className="text-xs text-[#5C6770]">{alb.description}</p>
-                    {alb.photos.length > 0 && (
-                      <div className="grid grid-cols-3 gap-2 pt-2">
-                        {alb.photos.slice(0, 6).map((ph) => (
-                          <SafeImage
+
+                    {can('docs:write') && (
+                      <label className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#A91D22] text-white text-xs font-semibold cursor-pointer hover:bg-[#8A161A] transition-colors shrink-0">
+                        {uploadingAlbumId === alb.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {uploadingAlbumId === alb.id
+                            ? 'Mengunggah...'
+                            : 'Unggah Foto / Video'}
+                        </span>
+                        <input
+                          type="file"
+                          multiple
+                          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
+                          disabled={uploadingAlbumId !== null}
+                          onChange={(e) => handleAlbumMediaUpload(alb, e)}
+                          className="sr-only"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {uploadingAlbumId === alb.id && uploadProgress !== null && (
+                    <div className="px-4 py-3 bg-[#FFFBEB] border-b border-[#FDE68A] space-y-1.5">
+                      <div className="flex items-center justify-between text-xs text-[#92400E]">
+                        <span className="font-medium truncate">{uploadStatusText}</span>
+                        <span className="font-mono font-bold">{uploadProgress}%</span>
+                      </div>
+                      <div className="w-full h-2 bg-[#FDE68A] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#A91D22] transition-all duration-200"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="p-4">
+                    {alb.photos.length === 0 ? (
+                      <p className="text-xs text-[#5C6770] py-6 text-center">
+                        Belum ada foto atau video dalam album ini. Klik{' '}
+                        <strong>Unggah Foto / Video</strong> untuk menambahkan dokumentasi.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {alb.photos.map((ph) => (
+                          <MediaThumbnailCard
                             key={ph.id}
-                            src={ph.imageUrl}
-                            alt={ph.caption}
-                            className="w-full h-20 object-cover rounded border border-[#E4E2DC]"
-                            fallbackText="Foto"
+                            item={ph}
+                            onOpen={setPreviewMedia}
+                            canDelete={can('docs:write')}
+                            onDelete={setDeleteMediaTarget}
                           />
                         ))}
                       </div>
@@ -2258,6 +2599,16 @@ export function AgendaDetailWorkspace({
           </div>
         </form>
       </Modal>
+
+      <MediaLightboxModal item={previewMedia} onClose={() => setPreviewMedia(null)} />
+
+      <ConfirmDialog
+        open={Boolean(deleteMediaTarget)}
+        onClose={() => setDeleteMediaTarget(null)}
+        onConfirm={handleDeleteMedia}
+        title="Hapus Media Dokumentasi"
+        message={`Hapus "${deleteMediaTarget?.caption}" dari album dokumentasi agenda ini?`}
+      />
     </div>
   );
 }

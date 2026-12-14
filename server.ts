@@ -7,6 +7,7 @@ import { authRouter } from './src/server/routes/auth.ts';
 import { coreRouter } from './src/server/routes/core.ts';
 import { operationsRouter } from './src/server/routes/operations.ts';
 import { orgRouter } from './src/server/routes/org.ts';
+import { ensureInitialOrgData } from './src/server/seed.ts';
 import { createRateLimiter, securityHeadersMiddleware } from './src/server/security.ts';
 
 dotenv.config();
@@ -26,6 +27,14 @@ async function startServer() {
   });
 
   app.use('/api', globalApiLimiter);
+  app.use('/api', async (_req, _res, next) => {
+    try {
+      await ensureInitialOrgData();
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
   app.use('/api/auth', authRouter);
   app.use('/api', coreRouter);
   app.use('/api', agendaFinanceRouter);
@@ -38,6 +47,7 @@ async function startServer() {
 
   if (process.env['NODE_ENV'] === 'production') {
     const distPath = path.resolve(process.cwd(), 'dist');
+    app.use('/src/assets', express.static(path.resolve(process.cwd(), 'src/assets')));
     app.use(express.static(distPath));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
@@ -51,7 +61,7 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`SaktiTaruna server listening on http://0.0.0.0:${port}`);
+    console.log(`Kumpulan Remaja server listening on http://0.0.0.0:${port}`);
   });
 }
 
