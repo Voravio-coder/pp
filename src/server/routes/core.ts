@@ -20,7 +20,7 @@ import {
   transactions,
   users,
 } from '../../db/schema.ts';
-import { hasPermission, isValidRole, USER_ROLES } from '../../shared/rbac.ts';
+import { hasPermission, USER_ROLES } from '../../shared/rbac.ts';
 import {
   type AuthRequest,
   optionalAuth,
@@ -594,6 +594,3 @@ coreRouter.patch('/settings', requireAuth, requirePermission('settings:manage'),
     res.status(500).json({ error: 'Gagal menyimpan pengaturan organisasi.' });
   }
 });
-
-// Keep reference to isValidRole to avoid unused warning if needed
-export { isValidRole };

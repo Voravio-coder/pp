@@ -2,7 +2,6 @@ import type { NextFunction, Request, Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { auditLogs, loginHistory, orgSettings, users } from '../db/schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import { hasPermission, isValidRole, type Permission, type UserRole } from '../shared/rbac.ts';
 import { getClientIp, parseCookieValue, verifyLocalSessionToken } from './security.ts';
 
@@ -22,9 +21,9 @@ export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
 }
 
-const OWNER_ADMIN_EMAIL = (process.env['SUPER_ADMIN_EMAIL'] || 'francescoramadhan48@gmail.com').toLowerCase();
+export const OWNER_ADMIN_EMAIL = (process.env['SUPER_ADMIN_EMAIL'] || '').trim().toLowerCase();
 
-export async function syncFirebaseUser(params: {
+export async function syncGoogleUser(params: {
   uid: string;
   email: string;
   displayName?: string;
@@ -116,7 +115,9 @@ export async function syncFirebaseUser(params: {
   const settingsRows = await db.select().from(orgSettings).limit(1);
   const allowRegistration = settingsRows[0]?.allowRegistration ?? false;
 
-  if (normalizedEmail !== OWNER_ADMIN_EMAIL && !allowRegistration) {
+  const isOwnerEmail = Boolean(OWNER_ADMIN_EMAIL) && normalizedEmail === OWNER_ADMIN_EMAIL;
+
+  if (!isOwnerEmail && !allowRegistration) {
     throw new Error('UNREGISTERED_OFFICER:Akun Google ini belum terdaftar sebagai pengurus Kumpulan Remaja.');
   }
 
@@ -127,8 +128,7 @@ export async function syncFirebaseUser(params: {
     .where(eq(users.role, 'super_admin'));
   const hasSuperAdmin = (adminCountRows[0]?.count ?? 0) > 0;
 
-  const initialRole: UserRole =
-    normalizedEmail === OWNER_ADMIN_EMAIL || !hasSuperAdmin ? 'super_admin' : 'anggota';
+  const initialRole: UserRole = isOwnerEmail || !hasSuperAdmin ? 'super_admin' : 'anggota';
 
   const [inserted] = await db
     .insert(users)
@@ -173,55 +173,23 @@ export async function syncFirebaseUser(params: {
 }
 
 export async function authenticateToken(token: string): Promise<AuthenticatedUser | null> {
-  // 1. Check local HMAC session token (prefix 'st.')
-  if (token.startsWith('st.')) {
-    const payload = verifyLocalSessionToken(token);
-    if (!payload) return null;
-    const rows = await db.select().from(users).where(eq(users.id, payload.userId)).limit(1);
-    if (rows.length === 0 || !rows[0].isActive) return null;
-    const u = rows[0];
-    return {
-      id: u.id,
-      uid: u.uid,
-      email: u.email,
-      displayName: u.displayName,
-      role: isValidRole(u.role) ? u.role : 'anggota',
-      avatarUrl: u.avatarUrl,
-      isActive: u.isActive,
-      memberId: u.memberId,
-      divisionId: u.divisionId,
-    };
-  }
-
-  // 2. Verify Firebase ID Token cryptographically via firebase-admin
-  const decoded = await adminAuth.verifyIdToken(token);
-  const email = decoded.email;
-  if (!email) return null;
-
-  const existing = await db.select().from(users).where(eq(users.uid, decoded.uid)).limit(1);
-  if (existing.length > 0) {
-    const u = existing[0];
-    if (!u.isActive) return null;
-    return {
-      id: u.id,
-      uid: u.uid,
-      email: u.email,
-      displayName: u.displayName,
-      role: isValidRole(u.role) ? u.role : 'anggota',
-      avatarUrl: u.avatarUrl,
-      isActive: u.isActive,
-      memberId: u.memberId,
-      divisionId: u.divisionId,
-    };
-  }
-
-  return syncFirebaseUser({
-    uid: decoded.uid,
-    email,
-    displayName: decoded.name || email.split('@')[0],
-    avatarUrl: decoded.picture || null,
-    recordLogin: false,
-  });
+  if (!token.startsWith('st.')) return null;
+  const payload = verifyLocalSessionToken(token);
+  if (!payload) return null;
+  const rows = await db.select().from(users).where(eq(users.id, payload.userId)).limit(1);
+  if (rows.length === 0 || !rows[0].isActive) return null;
+  const u = rows[0];
+  return {
+    id: u.id,
+    uid: u.uid,
+    email: u.email,
+    displayName: u.displayName,
+    role: isValidRole(u.role) ? u.role : 'anggota',
+    avatarUrl: u.avatarUrl,
+    isActive: u.isActive,
+    memberId: u.memberId,
+    divisionId: u.divisionId,
+  };
 }
 
 export async function optionalAuth(req: AuthRequest, _res: Response, next: NextFunction): Promise<void> {

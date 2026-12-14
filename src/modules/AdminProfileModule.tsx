@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Cloud, KeyRound, LogIn, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
+import { KeyRound, LogIn, LogOut, ShieldCheck } from 'lucide-react';
 import {
   Button,
   ErrorState,
@@ -15,14 +15,8 @@ import {
   useToast,
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
-import { formatDateTimeId, formatRupiah } from '../lib/export';
-import {
-  auth,
-  authFetch,
-  listMyOrgSnapshots,
-  signInWithGoogle,
-  syncOrgSnapshotToFirestore,
-} from '../lib/firebase';
+import { formatDateTimeId } from '../lib/export';
+import { authFetch, isGoogleOAuthConfigured } from '../lib/api';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, USER_ROLES, type UserRole } from '../shared/rbac';
 
 interface UserAccountRow {
@@ -340,19 +334,7 @@ export function OrgSettingsModule() {
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [syncingFirestore, setSyncingFirestore] = useState(false);
-  const [snapshots, setSnapshots] = useState<
-    Array<{
-      id: string;
-      orgName: string;
-      memberCount: number;
-      activityCount: number;
-      kasBalance: number;
-      summaryNote: string;
-      status: string;
-    }>
-  >([]);
-  const [fbEmail, setFbEmail] = useState<string | null>(() => auth.currentUser?.email ?? null);
+  const [googleLoggingIn, setGoogleLoggingIn] = useState(false);
 
   const [authTab, setAuthTab] = useState<'login' | 'reset'>('login');
   const [loginEmail, setLoginEmail] = useState('');
@@ -393,13 +375,8 @@ export function OrgSettingsModule() {
             emblemUrl: s.emblemUrl ?? '',
           });
         }
-        if (auth.currentUser) {
-          setFbEmail(auth.currentUser.email ?? null);
-          const list = await listMyOrgSnapshots();
-          setSnapshots(list);
-        }
       } catch {
-        // Ignore non-fatal snapshot fetch failure
+        // Ignore non-fatal initial settings fetch failure
       } finally {
         setLoading(false);
       }
@@ -448,64 +425,18 @@ export function OrgSettingsModule() {
 
   async function handleOfficerLogout() {
     await logout();
-    setFbEmail(null);
-    setSnapshots([]);
     showToast('Sesi pengurus ditutup. Kembali ke mode pengunjung.', 'info');
   }
 
-  async function handleConnectFirebaseGoogle() {
-    setSyncingFirestore(true);
+  async function handleGoogleAdminLogin() {
+    setGoogleLoggingIn(true);
     try {
-      if (!user) {
-        await loginGoogle();
-      } else {
-        await signInWithGoogle();
-      }
-      setFbEmail(auth.currentUser?.email ?? null);
-      const list = await listMyOrgSnapshots();
-      setSnapshots(list);
-      showToast('Akun Firebase terhubung', 'success');
+      await loginGoogle();
+      showToast('Berhasil masuk dengan akun Google', 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menghubungkan akun Google Firebase', 'error');
+      showToast(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google', 'error');
     } finally {
-      setSyncingFirestore(false);
-    }
-  }
-
-  async function handleSyncFirestore() {
-    setSyncingFirestore(true);
-    try {
-      let currentFbEmail = auth.currentUser?.email ?? null;
-      if (!auth.currentUser) {
-        const cred = await signInWithGoogle();
-        currentFbEmail = cred.user.email ?? null;
-        setFbEmail(currentFbEmail);
-      }
-      const dashRes = await authFetch('/api/dashboard');
-      const dashJson = (await dashRes.json()) as {
-        memberStats?: { total: number };
-        activityStats?: { total: number };
-        financeSummary?: { balance: number } | null;
-      };
-      await syncOrgSnapshotToFirestore({
-        orgName: form.orgName || 'Kumpulan Remaja',
-        subUnit: form.subUnit || 'RT 11 / RW 12 Perumahan Taman Edelweiss',
-        district: form.district || 'Desa Satria Jaya',
-        city: form.city || 'Kabupaten Bekasi',
-        activePeriod: form.activePeriod || '2026-2027',
-        address: form.address || 'Perumahan Taman Edelweiss RT 11 / RW 12, Desa Satria Jaya, Kabupaten Bekasi',
-        memberCount: dashJson.memberStats?.total ?? 0,
-        activityCount: dashJson.activityStats?.total ?? 0,
-        kasBalance: dashJson.financeSummary?.balance ?? 0,
-        summaryNote: `Sinkronisasi oleh ${user?.displayName || currentFbEmail || 'Pengurus'}`,
-      });
-      const list = await listMyOrgSnapshots();
-      setSnapshots(list);
-      showToast('Snapshot data berhasil dicadangkan ke Cloud Firestore', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal sinkronisasi ke Firestore', 'error');
-    } finally {
-      setSyncingFirestore(false);
+      setGoogleLoggingIn(false);
     }
   }
 
@@ -609,15 +540,16 @@ export function OrgSettingsModule() {
                   Pendaftaran akun baru tidak dibuka untuk umum. Hubungi Super Admin bila memerlukan akses atau kode reset.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    loading={syncingFirestore}
-                    onClick={handleConnectFirebaseGoogle}
-                  >
-                    <Cloud className="w-4 h-4" />
-                    Masuk Google Admin
-                  </Button>
+                  {isGoogleOAuthConfigured && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      loading={googleLoggingIn}
+                      onClick={handleGoogleAdminLogin}
+                    >
+                      Masuk Google Admin
+                    </Button>
+                  )}
                   <Button type="submit" loading={loggingIn}>
                     <LogIn className="w-4 h-4" />
                     Masuk Pengurus
@@ -690,61 +622,6 @@ export function OrgSettingsModule() {
               Keluar Pengurus
             </Button>
           </div>
-
-          <div className="pt-4 border-t border-[#E4E2DC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs text-[#5C6770]">
-              <Cloud className="w-4 h-4 text-[#1E3A34] shrink-0" />
-              <div>
-                <p className="font-semibold text-[#182026]">
-                  Sinkronisasi Cloud Firestore {fbEmail ? `(${fbEmail})` : ''}
-                </p>
-                <p className="text-[11px] text-[#5C6770]">
-                  Cadangkan ringkasan data Kumpulan Remaja ke database Cloud Firestore.
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!fbEmail && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  loading={syncingFirestore}
-                  onClick={handleConnectFirebaseGoogle}
-                >
-                  Hubungkan Google Firebase
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={syncingFirestore}
-                onClick={handleSyncFirestore}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Cadangkan ke Firestore
-              </Button>
-            </div>
-          </div>
-
-          {snapshots.length > 0 && (
-            <div className="bg-[#FAF9F6] border border-[#E4E2DC] rounded-md p-3 space-y-2">
-              <p className="text-[11px] font-semibold text-[#5C6770]">
-                Riwayat Snapshot Cloud Firestore ({snapshots.length})
-              </p>
-              <div className="divide-y divide-[#E4E2DC]">
-                {snapshots.slice(0, 3).map((s) => (
-                  <div key={s.id} className="py-1.5 flex items-center justify-between gap-3 text-xs">
-                    <span className="font-mono text-[#182026] truncate">{s.id}</span>
-                    <span className="text-[#5C6770] font-mono">
-                      {s.memberCount} anggota · {s.activityCount} agenda · {formatRupiah(s.kasBalance)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
       )}
 

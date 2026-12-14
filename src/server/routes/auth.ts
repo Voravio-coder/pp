@@ -4,12 +4,12 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import { loginHistory, orgSettings, passwordResets, users } from '../../db/schema.ts';
-import { adminAuth } from '../../lib/firebase-admin.ts';
 import { getPermissionsForRole, isValidRole } from '../../shared/rbac.ts';
 import {
   type AuthRequest,
+  OWNER_ADMIN_EMAIL,
   requireAuth,
-  syncFirebaseUser,
+  syncGoogleUser,
   writeAuditLog,
 } from '../auth-middleware.ts';
 import { ensureInitialOrgData } from '../seed.ts';
@@ -61,18 +61,33 @@ authRouter.post('/google-sync', authLimiter, async (req, res) => {
       return;
     }
 
-    const idToken = authHeader.slice('Bearer '.length).trim();
-    const decoded = await adminAuth.verifyIdToken(idToken);
-    if (!decoded.email) {
-      res.status(400).json({ error: 'Akun Google tidak memiliki alamat email.' });
+    const accessToken = authHeader.slice('Bearer '.length).trim();
+    const googleRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!googleRes.ok) {
+      res.status(401).json({ error: 'Token Google tidak valid atau kedaluwarsa.' });
       return;
     }
 
-    const user = await syncFirebaseUser({
-      uid: decoded.uid,
-      email: decoded.email,
-      displayName: decoded.name || decoded.email.split('@')[0],
-      avatarUrl: decoded.picture || null,
+    const googleUser = (await googleRes.json()) as {
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+      picture?: string;
+    };
+
+    if (!googleUser.sub || !googleUser.email || googleUser.email_verified === false) {
+      res.status(400).json({ error: 'Akun Google tidak memiliki alamat email terverifikasi.' });
+      return;
+    }
+
+    const user = await syncGoogleUser({
+      uid: `google_${googleUser.sub}`,
+      email: googleUser.email,
+      displayName: googleUser.name || googleUser.email.split('@')[0],
+      avatarUrl: googleUser.picture || null,
       recordLogin: true,
       ipAddress: getClientIp(req),
       userAgent: req.headers['user-agent'] || 'unknown',
@@ -91,6 +106,7 @@ authRouter.post('/google-sync', authLimiter, async (req, res) => {
     setAuthCookie(res, cookieToken);
 
     res.json({
+      token: cookieToken,
       user,
       permissions: getPermissionsForRole(user.role),
     });
@@ -138,8 +154,10 @@ authRouter.post('/register', authLimiter, async (req, res) => {
       .from(users)
       .where(eq(users.role, 'super_admin'));
     const hasSuperAdmin = (adminCountRows[0]?.count ?? 0) > 0;
-    const ownerEmail = (process.env['SUPER_ADMIN_EMAIL'] || 'francescoramadhan48@gmail.com').toLowerCase();
-    const role = !hasSuperAdmin && normalizedEmail === ownerEmail ? 'super_admin' : 'anggota';
+    const role =
+      !hasSuperAdmin && Boolean(OWNER_ADMIN_EMAIL) && normalizedEmail === OWNER_ADMIN_EMAIL
+        ? 'super_admin'
+        : 'anggota';
 
     const uid = `local_${crypto.randomUUID()}`;
     const passwordHash = hashPassword(parsed.data.password);

@@ -20,7 +20,7 @@ import {
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { formatDateId, formatDateTimeId, formatRupiah } from '../lib/export';
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/api';
 import { ROLE_LABELS } from '../shared/rbac';
 
 interface DashboardResponse {

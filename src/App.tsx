@@ -24,7 +24,7 @@ import { InventoryModule } from './modules/InventoryModule';
 import { LettersModule } from './modules/LettersModule';
 import { MembersModule } from './modules/MembersModule';
 
-function SaktiTarunaWorkspace() {
+function KumpulanRemajaWorkspace() {
   const { loading, user, orgConfig, can } = useAuth();
   const [showSplash, setShowSplash] = useState(true);
   const [route, setRoute] = useState<NavRoute>('dashboard');
@@ -193,7 +193,7 @@ export default function App() {
     <AppErrorBoundary>
       <ToastProvider>
         <AuthProvider>
-          <SaktiTarunaWorkspace />
+          <KumpulanRemajaWorkspace />
         </AuthProvider>
       </ToastProvider>
     </AppErrorBoundary>

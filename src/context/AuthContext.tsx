@@ -1,15 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
-  auth,
   authFetch,
   clearGoogleAccessToken,
   connectGoogleSheetsAccess,
   getGoogleAccessToken,
-  logOutFirebase,
   setMemorySessionToken,
-  signInWithGoogle,
-} from '../lib/firebase';
+  signInWithGoogleOAuth,
+} from '../lib/api';
 import type { Permission, UserRole } from '../shared/rbac';
 
 export interface UserProfile {
@@ -171,7 +168,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         await loadPublicConfig();
         const res = await fetch('/api/auth/me', {
-          headers: { 'X-Requested-With': 'SaktiTaruna' },
+          headers: { 'X-Requested-With': 'KumpulanRemaja' },
           credentials: 'include',
         });
         if (!active) return;
@@ -202,13 +199,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     })();
 
-    const unsub = onAuthStateChanged(auth, () => {
-      // Keep Firebase listener cleanup harmless when using officer local auth
-    });
-
     return () => {
       active = false;
-      unsub();
     };
   }, [loadPublicConfig]);
 
@@ -226,36 +218,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginGoogle = useCallback(async () => {
     setMemorySessionToken(null);
-    const result = await signInWithGoogle();
+    const accessToken = await signInWithGoogleOAuth();
     setSheetsConnected(Boolean(getGoogleAccessToken()));
-    const idToken = await result.user.getIdToken();
     const res = await fetch('/api/auth/google-sync', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${idToken}`,
-        'X-Requested-With': 'SaktiTaruna',
+        Authorization: `Bearer ${accessToken}`,
+        'X-Requested-With': 'KumpulanRemaja',
       },
       credentials: 'include',
     });
-    const data = (await res.json()) as { error?: string };
+    const data = (await res.json()) as { token?: string; error?: string };
     if (!res.ok) {
-      await logOutFirebase();
+      clearGoogleAccessToken();
       setSheetsConnected(false);
       throw new Error(data.error || 'Gagal masuk dengan Google.');
+    }
+    if (data.token) {
+      setMemorySessionToken(data.token);
     }
     await refreshSession();
   }, [refreshSession]);
 
   const loginLocal = useCallback(
     async (email: string, password: string) => {
-      if (auth.currentUser) {
-        await logOutFirebase();
-      }
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Requested-With': 'SaktiTaruna',
+          'X-Requested-With': 'KumpulanRemaja',
         },
         credentials: 'include',
         body: JSON.stringify({ email, password }),
@@ -276,7 +267,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Requested-With': 'SaktiTaruna',
+          'X-Requested-With': 'KumpulanRemaja',
         },
         credentials: 'include',
         body: JSON.stringify({ displayName, email, password }),
@@ -297,10 +288,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSheetsConnected(false);
     await fetch('/api/auth/logout', {
       method: 'POST',
-      headers: { 'X-Requested-With': 'SaktiTaruna' },
+      headers: { 'X-Requested-With': 'KumpulanRemaja' },
       credentials: 'include',
     });
-    await logOutFirebase();
     setUser(null);
     setPermissions(new Set());
   }, []);

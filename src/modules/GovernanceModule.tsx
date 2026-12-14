@@ -16,7 +16,7 @@ import {
   useToast,
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/api';
 
 interface GovernanceNode {
   id: number;

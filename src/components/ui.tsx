@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/api';
 
 // ==================== TOAST SYSTEM ====================
 type ToastVariant = 'success' | 'error' | 'info';

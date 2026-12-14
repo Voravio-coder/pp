@@ -1,4 +1,4 @@
-import { clearGoogleAccessToken, getGoogleAccessToken } from './firebase';
+import { clearGoogleAccessToken, getGoogleAccessToken } from './api';
 
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';

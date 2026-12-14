@@ -1,4 +1,4 @@
-import { authFetch, clearGoogleAccessToken, getGoogleAccessToken } from './firebase';
+import { authFetch, clearGoogleAccessToken, getGoogleAccessToken } from './api';
 
 const SPREADSHEET_TITLE = 'KUMPULAN REMAJA RT 11 RW 12 — FINANCIAL RECORDS';
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';

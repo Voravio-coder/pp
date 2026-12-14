@@ -30,18 +30,3 @@ export function getJakartaNowIso(date: Date = new Date()): string {
   const hour = get('hour') === '24' ? '00' : get('hour');
   return `${get('year')}-${get('month')}-${get('day')}T${hour}:${get('minute')}`;
 }
-
-export function formatJakartaDate(dateStr: string | Date | null | undefined): string {
-  if (!dateStr) return '-';
-  const d =
-    typeof dateStr === 'string'
-      ? new Date(dateStr.length === 10 ? `${dateStr}T00:00:00+07:00` : dateStr)
-      : dateStr;
-  if (Number.isNaN(d.getTime())) return String(dateStr);
-  return new Intl.DateTimeFormat('id-ID', {
-    timeZone: JAKARTA_TZ,
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(d);
-}

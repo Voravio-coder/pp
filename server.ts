@@ -1,5 +1,5 @@
+import 'dotenv/config';
 import path from 'node:path';
-import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { agendaFinanceRouter } from './src/server/routes/agenda-finance.ts';
@@ -7,12 +7,12 @@ import { authRouter } from './src/server/routes/auth.ts';
 import { coreRouter } from './src/server/routes/core.ts';
 import { operationsRouter } from './src/server/routes/operations.ts';
 import { orgRouter } from './src/server/routes/org.ts';
+import { verifyDatabaseConnection } from './src/db/index.ts';
 import { ensureInitialOrgData } from './src/server/seed.ts';
 import { createRateLimiter, securityHeadersMiddleware } from './src/server/security.ts';
 
-dotenv.config();
-
 async function startServer() {
+  await verifyDatabaseConnection();
   const app = express();
   const port = 3000;
 

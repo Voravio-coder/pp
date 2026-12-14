@@ -28,7 +28,7 @@ import {
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { exportTableToExcel, exportTableToPDF, formatDateId } from '../lib/export';
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/api';
 import { getJakartaToday } from '../shared/datetime';
 
 interface Division {

@@ -42,7 +42,7 @@ import {
   formatDateId,
   formatRupiah,
 } from '../lib/export';
-import { authFetch, getGoogleAccessToken } from '../lib/firebase';
+import { authFetch, getGoogleAccessToken } from '../lib/api';
 import { syncFinancialRecordsToGoogleSheets } from '../lib/google-sheets';
 import { getJakartaToday } from '../shared/datetime';
 

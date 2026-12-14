@@ -26,7 +26,7 @@ import {
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { exportTableToPDF, formatDateId, formatRupiah } from '../lib/export';
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/api';
 import { getJakartaToday } from '../shared/datetime';
 
 interface InventoryItem {
