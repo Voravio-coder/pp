@@ -77,7 +77,7 @@ const DEFAULT_ORG: OrgSettingsData = {
   subUnit: 'RT 11 / RW 12 Perumahan Taman Edelweiss',
   district: 'Desa Satria Jaya',
   city: 'Kabupaten Bekasi',
-  activePeriod: '2024–2027',
+  activePeriod: '2026-2027',
   address: 'Perumahan Taman Edelweiss RT 11 / RW 12, Desa Satria Jaya, Kabupaten Bekasi',
   allowRegistration: false,
   emblemUrl: '/src/assets/images/kr_emblem_logo_1797265879001.jpg',

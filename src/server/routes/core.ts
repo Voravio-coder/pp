@@ -182,7 +182,7 @@ coreRouter.get('/dashboard', optionalAuth, async (req: AuthRequest, res) => {
 
     const visibleNotifs = allNotifs.filter((n) =>
       user
-        ? !n.targetRole || n.targetRole === user.role || user.role === 'super_admin'
+        ? !n.targetRole || n.targetRole === user.role || user.role !== 'anggota'
         : !n.targetRole,
     );
     const unreadNotifications = visibleNotifs.filter((n) => !readSet.has(n.id)).slice(0, 6);
@@ -238,7 +238,7 @@ coreRouter.get('/notifications', optionalAuth, async (req: AuthRequest, res) => 
     const filtered = rows
       .filter((n) =>
         user
-          ? !n.targetRole || n.targetRole === user.role || user.role === 'super_admin'
+          ? !n.targetRole || n.targetRole === user.role || user.role !== 'anggota'
           : !n.targetRole,
       )
       .map((n) => ({ ...n, isRead: user ? readSet.has(n.id) : true }));
@@ -295,7 +295,7 @@ coreRouter.post('/notifications/read-all', requireAuth, async (req: AuthRequest,
     const readSet = new Set(readRows.map((r) => r.notificationId));
 
     const toInsert = rows
-      .filter((n) => (!n.targetRole || n.targetRole === user.role || user.role === 'super_admin') && !readSet.has(n.id))
+      .filter((n) => (!n.targetRole || n.targetRole === user.role || user.role !== 'anggota') && !readSet.has(n.id))
       .map((n) => ({ notificationId: n.id, userId: user.id }));
 
     if (toInsert.length > 0) {
@@ -398,8 +398,8 @@ coreRouter.patch('/admin/users/:id', requireAuth, requirePermission('users:manag
       return;
     }
 
-    if (targetId === req.authUser!.id && parsed.data.role !== 'super_admin') {
-      res.status(400).json({ error: 'Anda tidak dapat menurunkan peran Super Admin milik sendiri.' });
+    if (targetId === req.authUser!.id && parsed.data.role === 'anggota') {
+      res.status(400).json({ error: 'Anda tidak dapat menurunkan peran pengurus milik sendiri menjadi anggota biasa.' });
       return;
     }
 
@@ -531,8 +531,8 @@ const updateSettingsSchema = z.object({
   city: z.string().trim().min(2).max(100),
   activePeriod: z.string().trim().min(4).max(30),
   address: z.string().trim().min(5).max(300),
-  contactEmail: z.string().trim().email(),
-  contactPhone: z.string().trim().min(5).max(30),
+  contactEmail: z.string().trim().max(120).optional().default(''),
+  contactPhone: z.string().trim().max(30).optional().default(''),
   allowRegistration: z.boolean(),
   emblemUrl: z.string().trim().max(500).optional(),
 });
@@ -561,8 +561,8 @@ coreRouter.patch('/settings', requireAuth, requirePermission('settings:manage'),
         city: parsed.data.city,
         activePeriod: parsed.data.activePeriod,
         address: parsed.data.address,
-        contactEmail: parsed.data.contactEmail,
-        contactPhone: parsed.data.contactPhone,
+        contactEmail: parsed.data.contactEmail ?? '',
+        contactPhone: parsed.data.contactPhone ?? '',
         allowRegistration: parsed.data.allowRegistration,
         ...(safeEmblem ? { emblemUrl: safeEmblem } : {}),
         updatedAt: new Date(),

@@ -398,6 +398,7 @@ orgRouter.get('/governance', optionalAuth, async (req, res) => {
         id: governanceTerms.id,
         termLabel: governanceTerms.termLabel,
         memberId: governanceTerms.memberId,
+        officerName: governanceTerms.officerName,
         memberName: members.fullName,
         memberCode: members.memberCode,
         memberPhoto: members.photoUrl,
@@ -412,12 +413,22 @@ orgRouter.get('/governance', optionalAuth, async (req, res) => {
         isCurrent: governanceTerms.isCurrent,
       })
       .from(governanceTerms)
-      .innerJoin(members, eq(governanceTerms.memberId, members.id))
+      .leftJoin(members, eq(governanceTerms.memberId, members.id))
       .leftJoin(divisions, eq(governanceTerms.divisionId, divisions.id))
       .where(termFilter ? eq(governanceTerms.termLabel, termFilter) : undefined)
       .orderBy(desc(governanceTerms.isCurrent), governanceTerms.positionLevel, governanceTerms.id);
 
-    res.json({ positions: rows });
+    const positions = rows.map((r) => {
+      const displayName = (r.officerName && r.officerName.trim()) || r.memberName || 'Pengurus';
+      return {
+        ...r,
+        officerName: displayName,
+        memberName: displayName,
+        memberCode: r.memberCode || (r.positionLevel === 1 ? 'RT 11' : 'PENGURUS'),
+      };
+    });
+
+    res.json({ positions });
   } catch (error) {
     console.error('Get governance error:', error);
     res.status(500).json({ error: 'Gagal memuat struktur kepengurusan.' });
@@ -425,16 +436,17 @@ orgRouter.get('/governance', optionalAuth, async (req, res) => {
 });
 
 const governanceSchema = z.object({
-  termLabel: z.string().trim().min(4).max(30),
-  memberId: z.number().int().positive(),
-  positionLevel: z.number().int().min(1).max(5),
-  roleTitle: z.string().trim().min(2).max(100),
+  termLabel: z.string().trim().min(2).max(40).default('2026-2027'),
+  memberId: z.number().int().positive().nullable().optional(),
+  officerName: z.string().trim().min(2, 'Nama pengurus minimal 2 karakter').max(120).nullable().optional(),
+  positionLevel: z.number().int().min(1).max(6),
+  roleTitle: z.string().trim().min(2, 'Nama jabatan minimal 2 karakter').max(100),
   divisionId: z.number().int().positive().nullable().optional(),
   parentPositionId: z.number().int().positive().nullable().optional(),
-  responsibilities: z.string().trim().min(5).max(500),
+  responsibilities: z.string().trim().max(500).optional().default(''),
   startDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
   endDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
-  isCurrent: z.boolean(),
+  isCurrent: z.boolean().default(true),
 });
 
 orgRouter.post('/governance', requireAuth, requirePermission('governance:write'), async (req: AuthRequest, res) => {
@@ -445,12 +457,39 @@ orgRouter.post('/governance', requireAuth, requirePermission('governance:write')
       return;
     }
 
+    let resolvedOfficerName = parsed.data.officerName?.trim() || null;
+    if (!resolvedOfficerName && parsed.data.memberId) {
+      const memberRows = await db
+        .select({ fullName: members.fullName })
+        .from(members)
+        .where(eq(members.id, parsed.data.memberId))
+        .limit(1);
+      resolvedOfficerName = memberRows[0]?.fullName ?? null;
+    }
+
+    if (!resolvedOfficerName) {
+      res.status(400).json({ error: 'Nama pengurus atau anggota wajib diisi.' });
+      return;
+    }
+
+    const responsibilities =
+      parsed.data.responsibilities.trim() ||
+      `Melaksanakan tugas dan tanggung jawab sebagai ${parsed.data.roleTitle}.`;
+
     const [created] = await db
       .insert(governanceTerms)
       .values({
-        ...parsed.data,
+        termLabel: parsed.data.termLabel,
+        memberId: parsed.data.memberId ?? null,
+        officerName: resolvedOfficerName,
+        positionLevel: parsed.data.positionLevel,
+        roleTitle: parsed.data.roleTitle,
         divisionId: parsed.data.divisionId ?? null,
         parentPositionId: parsed.data.parentPositionId ?? null,
+        responsibilities,
+        startDate: parsed.data.startDate,
+        endDate: parsed.data.endDate,
+        isCurrent: parsed.data.isCurrent,
       })
       .returning();
 
@@ -459,13 +498,87 @@ orgRouter.post('/governance', requireAuth, requirePermission('governance:write')
       action: 'CREATE_GOVERNANCE_ROLE',
       entityType: 'governance_terms',
       entityId: created.id,
-      details: `Menetapkan jabatan ${created.roleTitle} (${created.termLabel})`,
+      details: `Menambahkan pengurus "${resolvedOfficerName}" sebagai ${created.roleTitle} (${created.termLabel})`,
     });
 
     res.status(201).json({ position: created });
   } catch (error) {
     console.error('Create governance error:', error);
     res.status(500).json({ error: 'Gagal menyimpan jabatan kepengurusan.' });
+  }
+});
+
+orgRouter.patch('/governance/:id', requireAuth, requirePermission('governance:write'), async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID jabatan tidak valid.' });
+      return;
+    }
+
+    const parsed = governanceSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Perubahan data pengurus tidak valid.' });
+      return;
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (parsed.data.termLabel !== undefined) patch.termLabel = parsed.data.termLabel;
+    if (parsed.data.memberId !== undefined) patch.memberId = parsed.data.memberId;
+    if (parsed.data.positionLevel !== undefined) patch.positionLevel = parsed.data.positionLevel;
+    if (parsed.data.roleTitle !== undefined) patch.roleTitle = parsed.data.roleTitle;
+    if (parsed.data.divisionId !== undefined) patch.divisionId = parsed.data.divisionId;
+    if (parsed.data.parentPositionId !== undefined) patch.parentPositionId = parsed.data.parentPositionId;
+    if (parsed.data.startDate !== undefined) patch.startDate = parsed.data.startDate;
+    if (parsed.data.endDate !== undefined) patch.endDate = parsed.data.endDate;
+    if (parsed.data.isCurrent !== undefined) patch.isCurrent = parsed.data.isCurrent;
+    if (parsed.data.responsibilities !== undefined) {
+      patch.responsibilities =
+        parsed.data.responsibilities.trim() ||
+        `Melaksanakan tugas dan tanggung jawab sebagai ${parsed.data.roleTitle || 'pengurus'}.`;
+    }
+
+    if (parsed.data.officerName !== undefined) {
+      const trimmedName = parsed.data.officerName?.trim() || null;
+      if (!trimmedName && !parsed.data.memberId) {
+        res.status(400).json({ error: 'Nama pengurus tidak boleh kosong.' });
+        return;
+      }
+      patch.officerName = trimmedName;
+    } else if (parsed.data.memberId) {
+      const memberRows = await db
+        .select({ fullName: members.fullName })
+        .from(members)
+        .where(eq(members.id, parsed.data.memberId))
+        .limit(1);
+      if (memberRows[0]?.fullName) {
+        patch.officerName = memberRows[0].fullName;
+      }
+    }
+
+    const [updated] = await db
+      .update(governanceTerms)
+      .set(patch)
+      .where(eq(governanceTerms.id, id))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Data jabatan kepengurusan tidak ditemukan.' });
+      return;
+    }
+
+    await writeAuditLog({
+      req,
+      action: 'UPDATE_GOVERNANCE_ROLE',
+      entityType: 'governance_terms',
+      entityId: updated.id,
+      details: `Memperbarui pengurus "${updated.officerName || '-'}" pada jabatan ${updated.roleTitle}`,
+    });
+
+    res.json({ position: updated });
+  } catch (error) {
+    console.error('Update governance error:', error);
+    res.status(500).json({ error: 'Gagal memperbarui jabatan kepengurusan.' });
   }
 });
 
@@ -476,13 +589,17 @@ orgRouter.delete('/governance/:id', requireAuth, requirePermission('governance:w
       res.status(400).json({ error: 'ID jabatan tidak valid.' });
       return;
     }
-    await db.delete(governanceTerms).where(eq(governanceTerms.id, id));
+    const [deleted] = await db.delete(governanceTerms).where(eq(governanceTerms.id, id)).returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Data jabatan kepengurusan tidak ditemukan.' });
+      return;
+    }
     await writeAuditLog({
       req,
       action: 'DELETE_GOVERNANCE_ROLE',
       entityType: 'governance_terms',
       entityId: id,
-      details: `Menghapus entri kepengurusan #${id}`,
+      details: `Menghapus entri kepengurusan "${deleted.officerName || ''}" (${deleted.roleTitle})`,
     });
     res.json({ ok: true });
   } catch (error) {

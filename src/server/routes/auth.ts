@@ -42,7 +42,7 @@ authRouter.get('/public-config', async (_req, res) => {
       orgName: settings?.orgName ?? 'Kumpulan Remaja',
       subUnit: settings?.subUnit ?? 'RT 11 / RW 12 Perumahan Taman Edelweiss',
       city: settings?.city ?? 'Kabupaten Bekasi',
-      activePeriod: settings?.activePeriod ?? '2024–2027',
+      activePeriod: settings?.activePeriod ?? '2026-2027',
       emblemUrl: settings?.emblemUrl ?? '/src/assets/images/kr_emblem_logo_1797265879001.jpg',
       allowRegistration: settings?.allowRegistration ?? false,
     });

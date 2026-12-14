@@ -101,10 +101,9 @@ export const passwordResets = pgTable('password_resets', {
 export const governanceTerms = pgTable('governance_terms', {
   id: serial('id').primaryKey(),
   termLabel: text('term_label').notNull(),
-  memberId: integer('member_id')
-    .references(() => members.id, { onDelete: 'cascade' })
-    .notNull(),
-  positionLevel: integer('position_level').notNull(), // 1: Ketua, 2: Wakil, 3: Sekretaris/Bendahara, 4: Koordinator Divisi, 5: Staf Divisi
+  memberId: integer('member_id').references(() => members.id, { onDelete: 'set null' }),
+  officerName: text('officer_name'),
+  positionLevel: integer('position_level').notNull(), // 1: Penanggung Jawab, 2: Ketua, 3: Wakil, 4: Sekretaris/Bendahara, 5: Koordinator/Bidang
   roleTitle: text('role_title').notNull(),
   divisionId: integer('division_id').references(() => divisions.id, { onDelete: 'set null' }),
   parentPositionId: integer('parent_position_id'),

@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Info,
-  Loader2,
   Search,
   Upload,
   X,
@@ -83,6 +82,16 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   loading?: boolean;
 }
 
+export function InlinePulseDots({ className = '' }: { className?: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1 ${className}`} aria-hidden="true">
+      <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+      <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:150ms]" />
+      <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:300ms]" />
+    </span>
+  );
+}
+
 export function Button({
   variant = 'primary',
   size = 'md',
@@ -111,7 +120,7 @@ export function Button({
       className={`inline-flex items-center justify-center gap-2 font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A91D22] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${variants[variant]} ${sizes[size]} ${className}`}
       {...props}
     >
-      {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+      {loading && <InlinePulseDots />}
       {children}
     </button>
   );
@@ -449,6 +458,70 @@ export function LoadingState({ rows = 5 }: { rows?: number }) {
   );
 }
 
+export function AppShellSkeleton() {
+  return (
+    <div className="min-h-screen bg-[#F7F6F2] flex" aria-busy="true" aria-label="Memuat kerangka aplikasi">
+      {/* Desktop Sidebar Skeleton */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#E4E2DC] z-30">
+        <div className="h-14 px-4 border-b border-[#E4E2DC] flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded skeleton-shimmer shrink-0" />
+          <div className="space-y-1.5 flex-1">
+            <div className="h-3.5 w-28 rounded skeleton-shimmer" />
+            <div className="h-2.5 w-36 rounded skeleton-shimmer" />
+          </div>
+        </div>
+        <div className="flex-1 p-3 space-y-6">
+          {[4, 4, 4, 3].map((count, gIdx) => (
+            <div key={gIdx} className="space-y-2">
+              <div className="h-2.5 w-20 mx-3 rounded skeleton-shimmer" />
+              <div className="space-y-1">
+                {Array.from({ length: count }).map((_, idx) => (
+                  <div key={idx} className="h-9 px-3 rounded-md flex items-center gap-2.5">
+                    <div className="w-4 h-4 rounded skeleton-shimmer shrink-0" />
+                    <div className="h-3 w-28 rounded skeleton-shimmer" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="p-3 border-t border-[#E4E2DC] space-y-2">
+          <div className="h-11 rounded-md skeleton-shimmer" />
+          <div className="h-9 rounded-md skeleton-shimmer" />
+        </div>
+      </aside>
+
+      {/* Main Frame Skeleton */}
+      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+        <header className="sticky top-0 z-30 h-[52px] md:h-14 bg-white/95 border-b border-[#E4E2DC] px-4 md:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-7 h-7 rounded skeleton-shimmer md:hidden" />
+            <div className="h-4 w-44 rounded skeleton-shimmer" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="w-10 h-10 rounded-md skeleton-shimmer" />
+            <div className="w-32 h-10 rounded-md skeleton-shimmer hidden sm:block" />
+          </div>
+        </header>
+
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 md:px-6 lg:px-8 py-5 md:py-7 pb-24 md:pb-10">
+          <LoadingState rows={5} />
+        </main>
+      </div>
+
+      {/* Mobile Floating Bottom Bar Skeleton */}
+      <div className="md:hidden fixed bottom-2.5 left-3 right-3 z-40 bg-white/95 border border-[#E4E2DC] rounded-2xl shadow-lg px-3 h-[58px] grid grid-cols-5 items-center gap-2">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="flex flex-col items-center gap-1">
+            <div className="w-5 h-5 rounded skeleton-shimmer" />
+            <div className="w-8 h-2 rounded skeleton-shimmer" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function EmptyState({
   title,
   description,
@@ -560,7 +633,7 @@ export function FileUploader({
   return (
     <div className="space-y-2">
       <label className="inline-flex items-center gap-2 h-10 px-3.5 text-xs font-medium bg-white border border-[#E4E2DC] rounded-md text-[#182026] hover:bg-[#F1EFE9] cursor-pointer">
-        {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+        {uploading ? <InlinePulseDots className="text-[#A91D22]" /> : <Upload className="w-4 h-4" />}
         <span>{uploading ? 'Mengunggah...' : label}</span>
         <input type="file" accept={accept} onChange={handleFileChange} className="sr-only" disabled={uploading} />
       </label>

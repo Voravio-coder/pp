@@ -439,7 +439,7 @@ export function OrgSettingsModule() {
         subUnit: form.subUnit || 'RT 11 / RW 12 Perumahan Taman Edelweiss',
         district: form.district || 'Desa Satria Jaya',
         city: form.city || 'Kabupaten Bekasi',
-        activePeriod: form.activePeriod || '2024–2027',
+        activePeriod: form.activePeriod || '2026-2027',
         address: form.address || 'Perumahan Taman Edelweiss RT 11 / RW 12, Desa Satria Jaya, Kabupaten Bekasi',
         memberCount: dashJson.memberStats?.total ?? 0,
         activityCount: dashJson.activityStats?.total ?? 0,
@@ -569,7 +569,7 @@ export function OrgSettingsModule() {
                 <Input
                   type="email"
                   required
-                  placeholder="pengurus@kumpulanremaja1112.or.id"
+                  placeholder="ketua@kumpulanremaja1112.or.id"
                   value={resetEmail}
                   onChange={(e) => setResetEmail(e.target.value)}
                 />
@@ -712,12 +712,6 @@ export function OrgSettingsModule() {
             <FormField label="Periode Kepengurusan Aktif" required>
               <Input required value={form.activePeriod} onChange={(e) => setForm({ ...form, activePeriod: e.target.value })} />
             </FormField>
-            <FormField label="Telepon Sekretariat" required>
-              <Input required value={form.contactPhone} onChange={(e) => setForm({ ...form, contactPhone: e.target.value })} />
-            </FormField>
-            <FormField label="Email Resmi" required>
-              <Input type="email" required value={form.contactEmail} onChange={(e) => setForm({ ...form, contactEmail: e.target.value })} />
-            </FormField>
             <FormField label="Logo / Lambang Organisasi">
               <FileUploader
                 label="Unggah Logo Baru"
@@ -765,12 +759,6 @@ export function OrgSettingsModule() {
               <p className="font-semibold text-[#182026] mt-0.5">{form.activePeriod}</p>
             </div>
             <div>
-              <p className="text-[#5C6770]">Kontak Sekretariat</p>
-              <p className="font-mono text-[#182026] mt-0.5">
-                {form.contactPhone} · {form.contactEmail}
-              </p>
-            </div>
-            <div className="sm:col-span-2">
               <p className="text-[#5C6770]">Alamat Sekretariat</p>
               <p className="font-medium text-[#182026] mt-0.5">{form.address}</p>
             </div>

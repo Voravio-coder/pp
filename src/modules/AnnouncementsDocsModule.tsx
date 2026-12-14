@@ -5,7 +5,6 @@ import {
   ExternalLink,
   FileText,
   Film,
-  Loader2,
   Pencil,
   Plus,
   Trash2,
@@ -790,7 +789,15 @@ export function DocumentationModule() {
                   </div>
                   <div className="sm:col-span-5">
                     <label className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 text-xs font-semibold bg-[#A91D22] text-white hover:bg-[#8E171B] rounded-md cursor-pointer transition-colors">
-                      {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                      {saving ? (
+                        <span className="inline-flex items-center gap-1" aria-hidden="true">
+                          <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:150ms]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:300ms]" />
+                        </span>
+                      ) : (
+                        <Upload className="w-4 h-4" />
+                      )}
                       <span>{saving ? 'Mengunggah...' : 'Pilih Foto / Video'}</span>
                       <input
                         type="file"

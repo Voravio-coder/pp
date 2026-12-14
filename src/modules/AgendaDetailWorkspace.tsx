@@ -11,7 +11,6 @@ import {
   FileText,
   FolderOpen,
   History,
-  Loader2,
   Lock,
   MapPin,
   Pencil,
@@ -1870,7 +1869,11 @@ export function AgendaDetailWorkspace({
                     {can('docs:write') && (
                       <label className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#A91D22] text-white text-xs font-semibold cursor-pointer hover:bg-[#8A161A] transition-colors shrink-0">
                         {uploadingAlbumId === alb.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span className="inline-flex items-center gap-1" aria-hidden="true">
+                            <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:150ms]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:300ms]" />
+                          </span>
                         ) : (
                           <Upload className="w-3.5 h-3.5" />
                         )}

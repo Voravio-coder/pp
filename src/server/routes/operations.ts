@@ -630,8 +630,8 @@ operationsRouter.delete('/finance/transactions/:id', requireAuth, requirePermiss
       res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
       return;
     }
-    if (existing[0].status === 'disetujui' && req.authUser!.role !== 'super_admin') {
-      res.status(403).json({ error: 'Transaksi yang sudah disetujui hanya dapat dihapus oleh Super Admin.' });
+    if (existing[0].status === 'disetujui' && !hasPermission(req.authUser!.role, 'finance:correct')) {
+      res.status(403).json({ error: 'Transaksi yang sudah disetujui hanya dapat dihapus oleh pengurus berwenang.' });
       return;
     }
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   Button,
   ConfirmDialog,
@@ -16,13 +16,13 @@ import {
   useToast,
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
-import { formatDateId } from '../lib/export';
 import { authFetch } from '../lib/firebase';
 
 interface GovernanceNode {
   id: number;
   termLabel: string;
-  memberId: number;
+  memberId: number | null;
+  officerName: string;
   memberName: string;
   memberCode: string;
   memberPhoto: string | null;
@@ -61,21 +61,28 @@ export function GovernanceModule() {
 
   const [selectedNode, setSelectedNode] = useState<GovernanceNode | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [editingNode, setEditingNode] = useState<GovernanceNode | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GovernanceNode | null>(null);
 
-  const [form, setForm] = useState({
-    termLabel: orgConfig.activePeriod || '2024–2027',
-    memberId: '',
-    positionLevel: '4',
-    roleTitle: '',
-    divisionId: '',
-    parentPositionId: '',
-    responsibilities: '',
-    startDate: '2024-01-15',
-    endDate: '2027-01-15',
-    isCurrent: true,
-  });
+  const createDefaultForm = useCallback(
+    () => ({
+      termLabel: orgConfig.activePeriod || '2026-2027',
+      memberId: '',
+      officerName: '',
+      positionLevel: '5',
+      roleTitle: '',
+      divisionId: '',
+      parentPositionId: '',
+      responsibilities: '',
+      startDate: '2026-01-01',
+      endDate: '2027-12-31',
+      isCurrent: true,
+    }),
+    [orgConfig.activePeriod],
+  );
+
+  const [form, setForm] = useState(createDefaultForm);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -109,29 +116,73 @@ export function GovernanceModule() {
     void loadData();
   }, [loadData]);
 
+  function openCreateModal() {
+    setEditingNode(null);
+    setForm(createDefaultForm());
+    setFormOpen(true);
+  }
+
+  function openEditModal(node: GovernanceNode) {
+    setSelectedNode(null);
+    setEditingNode(node);
+    setForm({
+      termLabel: node.termLabel,
+      memberId: node.memberId ? String(node.memberId) : '',
+      officerName: node.officerName || node.memberName,
+      positionLevel: String(node.positionLevel),
+      roleTitle: node.roleTitle,
+      divisionId: node.divisionId ? String(node.divisionId) : '',
+      parentPositionId: node.parentPositionId ? String(node.parentPositionId) : '',
+      responsibilities: node.responsibilities,
+      startDate: node.startDate,
+      endDate: node.endDate,
+      isCurrent: node.isCurrent,
+    });
+    setFormOpen(true);
+  }
+
+  function handleMemberSelect(memberIdStr: string) {
+    const picked = members.find((m) => String(m.id) === memberIdStr);
+    setForm((prev) => ({
+      ...prev,
+      memberId: memberIdStr,
+      officerName: picked ? picked.fullName : prev.officerName,
+    }));
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await authFetch('/api/governance', {
-        method: 'POST',
-        body: JSON.stringify({
-          termLabel: form.termLabel.trim(),
-          memberId: Number(form.memberId),
-          positionLevel: Number(form.positionLevel),
-          roleTitle: form.roleTitle.trim(),
-          divisionId: form.divisionId ? Number(form.divisionId) : null,
-          parentPositionId: form.parentPositionId ? Number(form.parentPositionId) : null,
-          responsibilities: form.responsibilities.trim(),
-          startDate: form.startDate,
-          endDate: form.endDate,
-          isCurrent: form.isCurrent,
-        }),
+      const payload = {
+        termLabel: form.termLabel.trim(),
+        memberId: form.memberId ? Number(form.memberId) : null,
+        officerName: form.officerName.trim(),
+        positionLevel: Number(form.positionLevel),
+        roleTitle: form.roleTitle.trim(),
+        divisionId: form.divisionId ? Number(form.divisionId) : null,
+        parentPositionId: form.parentPositionId ? Number(form.parentPositionId) : null,
+        responsibilities: form.responsibilities.trim(),
+        startDate: form.startDate,
+        endDate: form.endDate,
+        isCurrent: form.isCurrent,
+      };
+
+      const url = editingNode ? `/api/governance/${editingNode.id}` : '/api/governance';
+      const method = editingNode ? 'PATCH' : 'POST';
+
+      const res = await authFetch(url, {
+        method,
+        body: JSON.stringify(payload),
       });
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error || 'Gagal menyimpan jabatan.');
-      showToast('Jabatan kepengurusan ditambahkan', 'success');
+      showToast(
+        editingNode ? 'Data pengurus berhasil diperbarui' : 'Pengurus baru ditambahkan',
+        'success',
+      );
       setFormOpen(false);
+      setEditingNode(null);
       await loadData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menyimpan jabatan', 'error');
@@ -146,6 +197,7 @@ export function GovernanceModule() {
       const res = await authFetch(`/api/governance/${deleteTarget.id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('Gagal menghapus jabatan.');
       showToast('Jabatan dihapus dari struktur', 'success');
+      if (selectedNode?.id === deleteTarget.id) setSelectedNode(null);
       setDeleteTarget(null);
       await loadData();
     } catch (err) {
@@ -160,13 +212,23 @@ export function GovernanceModule() {
   const level1 = currentPositions.filter((p) => p.positionLevel === 1);
   const level2 = currentPositions.filter((p) => p.positionLevel === 2);
   const level3 = currentPositions.filter((p) => p.positionLevel === 3);
-  const level4 = currentPositions.filter((p) => p.positionLevel >= 4);
+  const level4 = currentPositions.filter((p) => p.positionLevel === 4);
+  const level5 = currentPositions.filter((p) => p.positionLevel >= 5);
+
+  const canWrite = can('governance:write');
 
   const renderNodeCard = (node: GovernanceNode, accent = false) => (
-    <button
+    <div
       key={node.id}
-      type="button"
+      role="button"
+      tabIndex={0}
       onClick={() => setSelectedNode(node)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setSelectedNode(node);
+        }
+      }}
       className={`text-left p-4 rounded-lg border transition-colors cursor-pointer w-full ${
         accent
           ? 'bg-[#1E3A34] text-white border-[#1E3A34] hover:bg-[#162C27]'
@@ -191,14 +253,44 @@ export function GovernanceModule() {
             </p>
           )}
         </div>
+        {canWrite && (
+          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => openEditModal(node)}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                accent
+                  ? 'text-white/75 hover:text-white hover:bg-white/10'
+                  : 'text-[#5C6770] hover:text-[#182026] hover:bg-[#F1EFE9]'
+              }`}
+              aria-label={`Ubah ${node.roleTitle}`}
+              title="Ubah nama / jabatan"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(node)}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                accent
+                  ? 'text-white/75 hover:text-white hover:bg-white/10'
+                  : 'text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2]'
+              }`}
+              aria-label={`Hapus ${node.roleTitle}`}
+              title="Hapus pengurus"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
-    </button>
+    </div>
   );
 
   return (
     <div className="space-y-6">
       <div className="bg-white border border-[#E4E2DC] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setTermFilter('aktif')}
@@ -219,10 +311,10 @@ export function GovernanceModule() {
           </button>
         </div>
 
-        {can('governance:write') && (
-          <Button type="button" size="sm" onClick={() => setFormOpen(true)}>
+        {canWrite && (
+          <Button type="button" size="sm" onClick={openCreateModal}>
             <Plus className="w-3.5 h-3.5" />
-            Tetapkan Pengurus
+            Tambah Pengurus
           </Button>
         )}
       </div>
@@ -235,6 +327,8 @@ export function GovernanceModule() {
         <EmptyState
           title="Belum ada data kepengurusan"
           description="Tambahkan struktur pengurus untuk masa bakti yang dipilih."
+          actionLabel={canWrite ? 'Tambah Pengurus' : undefined}
+          onAction={canWrite ? openCreateModal : undefined}
         />
       ) : termFilter === 'aktif' ? (
         <div className="space-y-6">
@@ -242,50 +336,63 @@ export function GovernanceModule() {
           <section className="bg-white border border-[#E4E2DC] rounded-lg p-5 md:p-6">
             <div className="mb-6">
               <h2 className="font-display text-lg font-bold text-[#182026]">
-                Bagan Struktur Organisasi · {orgConfig.activePeriod}
+                Struktur Kepengurusan Inti · {orgConfig.activePeriod}
               </h2>
               <p className="text-xs text-[#5C6770] mt-0.5">
-                Klik jabatan untuk melihat uraian tugas dan masa berlaku SK kepengurusan.
+                Klik jabatan untuk melihat detail tugas{canWrite ? ', atau klik ikon pensil/hapus untuk mengubah susunan pengurus.' : '.'}
               </p>
             </div>
 
-            <div className="space-y-6">
-              {/* Level 1: Ketua */}
+            <div className="space-y-5">
+              {/* Level 1: Penanggung Jawab */}
               {level1.length > 0 && (
                 <div className="flex flex-col items-center">
-                  <div className="w-full max-w-sm">{level1.map((n) => renderNodeCard(n, true))}</div>
-                  <div className="w-px h-6 bg-[#D5D1C8]" />
+                  <p className="text-[11px] font-semibold text-[#5C6770] mb-2">
+                    Penanggung Jawab
+                  </p>
+                  <div className="w-full max-w-sm space-y-2">{level1.map((n) => renderNodeCard(n))}</div>
+                  {(level2.length > 0 || level3.length > 0 || level4.length > 0) && (
+                    <div className="w-px h-6 bg-[#D5D1C8]" />
+                  )}
                 </div>
               )}
 
-              {/* Level 2: Wakil Ketua */}
+              {/* Level 2: Ketua Karang Taruna */}
               {level2.length > 0 && (
                 <div className="flex flex-col items-center">
-                  <div className="w-full max-w-sm">{level2.map((n) => renderNodeCard(n))}</div>
-                  <div className="w-px h-6 bg-[#D5D1C8]" />
+                  <div className="w-full max-w-sm space-y-2">{level2.map((n) => renderNodeCard(n, true))}</div>
+                  {(level3.length > 0 || level4.length > 0) && <div className="w-px h-6 bg-[#D5D1C8]" />}
                 </div>
               )}
 
-              {/* Level 3: Sekretaris & Bendahara */}
+              {/* Level 3: Wakil Ketua */}
               {level3.length > 0 && (
+                <div className="flex flex-col items-center">
+                  <div className="w-full max-w-sm space-y-2">{level3.map((n) => renderNodeCard(n))}</div>
+                  {level4.length > 0 && <div className="w-px h-6 bg-[#D5D1C8]" />}
+                </div>
+              )}
+
+              {/* Level 4: Sekretaris & Bendahara */}
+              {level4.length > 0 && (
                 <div>
                   <p className="text-[11px] font-semibold text-[#5C6770] text-center mb-3">
                     Pengurus Harian Inti
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-3xl mx-auto">
-                    {level3.map((n) => renderNodeCard(n))}
+                    {level4.map((n) => renderNodeCard(n))}
                   </div>
                 </div>
               )}
 
-              {/* Level 4+: Koordinator Bidang */}
-              {level4.length > 0 && (
+              {/* Level 5+: Koordinator / Seksi Tambahan */}
+              {level5.length > 0 && (
                 <div className="pt-4 border-t border-[#E4E2DC]">
                   <p className="text-[11px] font-semibold text-[#5C6770] text-center mb-3">
-                    Koordinator Bidang & Divisi
+                    Koordinator Bidang & Seksi
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {level4.map((n) => renderNodeCard(n))}
+                    {level5.map((n) => renderNodeCard(n))}
                   </div>
                 </div>
               )}
@@ -294,10 +401,16 @@ export function GovernanceModule() {
 
           {/* Division Mandate Table */}
           <section className="bg-white border border-[#E4E2DC] rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E4E2DC]">
+            <div className="px-5 py-4 border-b border-[#E4E2DC] flex items-center justify-between gap-3">
               <h3 className="font-display text-base font-semibold text-[#182026]">
-                Rincian Tugas & Tanggung Jawab Bidang
+                Rincian Jabatan & Tugas Pengurus
               </h3>
+              {canWrite && (
+                <Button type="button" variant="outline" size="sm" onClick={openCreateModal}>
+                  <Plus className="w-3.5 h-3.5" />
+                  Tambah
+                </Button>
+              )}
             </div>
             <div className="divide-y divide-[#E4E2DC]">
               {currentPositions.map((p) => (
@@ -306,25 +419,32 @@ export function GovernanceModule() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold text-[#182026]">{p.roleTitle}</span>
                       <span className="text-xs text-[#5C6770]">·</span>
-                      <span className="text-sm font-medium text-[#A91D22]">{p.memberName}</span>
+                      <span className="text-sm font-semibold text-[#A91D22]">{p.memberName}</span>
                     </div>
                     <p className="text-xs text-[#5C6770] max-w-3xl">{p.responsibilities}</p>
                   </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="font-mono text-xs text-[#5C6770]">
-                      {formatDateId(p.startDate)} – {formatDateId(p.endDate)}
-                    </span>
-                    {can('governance:write') && (
+                  {canWrite && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(p)}
+                        className="p-2 rounded text-[#5C6770] hover:text-[#182026] hover:bg-[#F1EFE9] cursor-pointer"
+                        aria-label={`Ubah ${p.roleTitle}`}
+                        title="Ubah nama / jabatan"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(p)}
                         className="p-2 rounded text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
                         aria-label={`Hapus ${p.roleTitle}`}
+                        title="Hapus pengurus"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -343,9 +463,26 @@ export function GovernanceModule() {
                 </div>
                 <p className="text-xs text-[#5C6770] mt-1">{p.responsibilities}</p>
               </div>
-              <span className="font-mono text-xs text-[#5C6770] shrink-0">
-                {formatDateId(p.startDate)} – {formatDateId(p.endDate)}
-              </span>
+              {canWrite && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(p)}
+                    className="p-2 rounded text-[#5C6770] hover:text-[#182026] hover:bg-[#F1EFE9] cursor-pointer"
+                    aria-label={`Ubah ${p.roleTitle}`}
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(p)}
+                    className="p-2 rounded text-[#5C6770] hover:text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                    aria-label={`Hapus ${p.roleTitle}`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -379,28 +516,56 @@ export function GovernanceModule() {
               <p className="text-xs font-semibold text-[#5C6770]">Tanggung Jawab Jabatan</p>
               <p className="text-sm text-[#182026] mt-1 leading-relaxed">{selectedNode.responsibilities}</p>
             </div>
-            <div className="text-xs text-[#5C6770] font-mono">
-              Periode SK: {formatDateId(selectedNode.startDate)} s/d {formatDateId(selectedNode.endDate)}
-            </div>
+            {canWrite && (
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#E4E2DC]">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const target = selectedNode;
+                    setSelectedNode(null);
+                    setDeleteTarget(target);
+                  }}
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-[#B91C1C]" />
+                  Hapus
+                </Button>
+                <Button type="button" size="sm" onClick={() => openEditModal(selectedNode)}>
+                  <Pencil className="w-3.5 h-3.5" />
+                  Ubah Pengurus
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </Modal>
 
-      {/* Add Governance Role Modal */}
+      {/* Add / Edit Governance Role Modal */}
       <Modal
         open={formOpen}
-        onClose={() => setFormOpen(false)}
-        title="Tetapkan Jabatan Pengurus"
+        onClose={() => {
+          setFormOpen(false);
+          setEditingNode(null);
+        }}
+        title={editingNode ? 'Ubah Data Pengurus' : 'Tambah Jabatan Pengurus'}
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Anggota" required>
-              <Select
+            <FormField label="Nama Pengurus" required>
+              <Input
                 required
+                value={form.officerName}
+                onChange={(e) => setForm({ ...form, officerName: e.target.value })}
+                placeholder="Contoh: Arrofi. R"
+              />
+            </FormField>
+            <FormField label="Tautkan Anggota (Opsional)">
+              <Select
                 value={form.memberId}
-                onChange={(e) => setForm({ ...form, memberId: e.target.value })}
+                onChange={(e) => handleMemberSelect(e.target.value)}
               >
-                <option value="">Pilih anggota...</option>
+                <option value="">Input nama manual / non-anggota</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.fullName} ({m.memberCode})
@@ -408,27 +573,27 @@ export function GovernanceModule() {
                 ))}
               </Select>
             </FormField>
-            <FormField label="Tingkat Hierarki" required>
-              <Select
-                value={form.positionLevel}
-                onChange={(e) => setForm({ ...form, positionLevel: e.target.value })}
-              >
-                <option value="1">1 — Ketua</option>
-                <option value="2">2 — Wakil Ketua</option>
-                <option value="3">3 — Sekretaris / Bendahara</option>
-                <option value="4">4 — Koordinator Bidang</option>
-                <option value="5">5 — Anggota Bidang</option>
-              </Select>
-            </FormField>
             <FormField label="Nama Jabatan" required>
               <Input
                 required
                 value={form.roleTitle}
                 onChange={(e) => setForm({ ...form, roleTitle: e.target.value })}
-                placeholder="Contoh: Koordinator Olahraga & Seni"
+                placeholder="Contoh: Sekretaris / Seksi Keamanan"
               />
             </FormField>
-            <FormField label="Bidang / Divisi">
+            <FormField label="Tingkat Hierarki" required>
+              <Select
+                value={form.positionLevel}
+                onChange={(e) => setForm({ ...form, positionLevel: e.target.value })}
+              >
+                <option value="1">1 — Penanggung Jawab (Ketua RT)</option>
+                <option value="2">2 — Ketua Karang Taruna</option>
+                <option value="3">3 — Wakil Ketua</option>
+                <option value="4">4 — Sekretaris / Bendahara</option>
+                <option value="5">5 — Koordinator / Seksi Bidang</option>
+              </Select>
+            </FormField>
+            <FormField label="Bidang / Divisi (Opsional)">
               <Select
                 value={form.divisionId}
                 onChange={(e) => setForm({ ...form, divisionId: e.target.value })}
@@ -446,7 +611,7 @@ export function GovernanceModule() {
                 required
                 value={form.termLabel}
                 onChange={(e) => setForm({ ...form, termLabel: e.target.value })}
-                placeholder="2024–2027"
+                placeholder="2026-2027"
               />
             </FormField>
             <FormField label="Status Periode">
@@ -458,39 +623,30 @@ export function GovernanceModule() {
                 <option value="riwayat">Arsip Periode Sebelumnya</option>
               </Select>
             </FormField>
-            <FormField label="Tanggal Mulai" required>
-              <Input
-                type="date"
-                required
-                value={form.startDate}
-                onChange={(e) => setForm({ ...form, startDate: e.target.value })}
-              />
-            </FormField>
-            <FormField label="Tanggal Selesai" required>
-              <Input
-                type="date"
-                required
-                value={form.endDate}
-                onChange={(e) => setForm({ ...form, endDate: e.target.value })}
-              />
-            </FormField>
           </div>
 
-          <FormField label="Uraian Tugas & Tanggung Jawab" required>
+          <FormField label="Uraian Tugas & Tanggung Jawab">
             <Textarea
-              required
               rows={3}
               value={form.responsibilities}
               onChange={(e) => setForm({ ...form, responsibilities: e.target.value })}
+              placeholder="Tugas pokok dan wewenang jabatan..."
             />
           </FormField>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-[#E4E2DC]">
-            <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setFormOpen(false);
+                setEditingNode(null);
+              }}
+            >
               Batal
             </Button>
             <Button type="submit" loading={saving}>
-              Simpan Jabatan
+              {editingNode ? 'Simpan Perubahan' : 'Simpan Jabatan'}
             </Button>
           </div>
         </form>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, Film, Image as ImageIcon, Loader2, Play, Trash2 } from 'lucide-react';
+import { ExternalLink, Film, Image as ImageIcon, Play, Trash2 } from 'lucide-react';
 import { Button, Modal, SafeImage } from './ui';
 import { useAuth } from '../context/AuthContext';
 import { fetchDriveMediaBlobUrl, getDrivePreviewUrl } from '../lib/google-drive';
@@ -197,9 +197,12 @@ export function MediaLightboxModal({
       {item && (
         <div className="space-y-4">
           {resolving ? (
-            <div className="w-full h-72 bg-[#182026]/5 border border-[#E4E2DC] rounded-lg flex flex-col items-center justify-center gap-2 text-xs text-[#5C6770]">
-              <Loader2 className="w-6 h-6 animate-spin text-[#A91D22]" />
-              <span>Memuat media dari Google Drive...</span>
+            <div className="w-full h-72 border border-[#E4E2DC] rounded-lg p-5 flex flex-col justify-between bg-white">
+              <div className="w-full flex-1 rounded-md skeleton-shimmer" />
+              <div className="pt-3 flex items-center justify-between">
+                <div className="h-3 w-48 rounded skeleton-shimmer" />
+                <span className="text-xs text-[#5C6770]">Memuat media...</span>
+              </div>
             </div>
           ) : isVid ? (
             blobUrl || !item.driveFileId ? (

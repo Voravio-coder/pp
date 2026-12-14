@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode, useState } from 'react';
 import { AppShell, type NavRoute } from './components/AppShell';
 import { SplashScreen } from './components/SplashScreen';
-import { LoadingState, ToastProvider } from './components/ui';
+import { AppShellSkeleton, ToastProvider } from './components/ui';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ActivitiesModule } from './modules/ActivitiesModule';
 import {
@@ -133,16 +133,13 @@ function SaktiTarunaWorkspace() {
         <SplashScreen
           orgName={orgConfig.orgName}
           emblemUrl={orgConfig.emblemUrl}
+          activePeriod={orgConfig.activePeriod}
           onDone={() => setShowSplash(false)}
         />
       )}
 
       {loading ? (
-        <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center p-6">
-          <div className="w-full max-w-md">
-            <LoadingState rows={4} />
-          </div>
-        </div>
+        <AppShellSkeleton />
       ) : (
         <AppShell activeRoute={route} onNavigate={handleNavigate} unreadCount={unreadCount}>
           {renderActiveModule()}
