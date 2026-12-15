@@ -5,10 +5,21 @@ import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
 
-// Session signing key: read from process.env with a strong per-process random fallback (never hardcoded)
+// Session signing key: read from SESSION_SECRET, or derive consistently from DATABASE_URL across serverless containers, with ephemeral fallback
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString('hex');
+let derivedDatabaseSessionKey: string | null = null;
 function getSessionSecret(): string {
-  return process.env['SESSION_SECRET'] || EPHEMERAL_FALLBACK_KEY;
+  if (process.env['SESSION_SECRET']) {
+    return process.env['SESSION_SECRET'];
+  }
+  const dbUrl = process.env['DATABASE_URL'] || process.env['POSTGRES_URL'] || process.env['SUPABASE_DB_URL'];
+  if (dbUrl) {
+    if (!derivedDatabaseSessionKey) {
+      derivedDatabaseSessionKey = crypto.createHash('sha256').update(`kr-session:${dbUrl}`).digest('hex');
+    }
+    return derivedDatabaseSessionKey;
+  }
+  return EPHEMERAL_FALLBACK_KEY;
 }
 
 export function hashPassword(password: string): string {
@@ -146,6 +157,7 @@ export const UPLOAD_DIR = resolvedUploadDir;
 
 const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
   'application/pdf': '.pdf',
@@ -156,13 +168,27 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'video/ogg': '.ogv',
 };
 
+const ALLOWED_EXT_FALLBACK = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf', '.mp4', '.webm', '.mov', '.mkv', '.ogv']);
+
+function resolveUploadExtension(file: Express.Multer.File): string | null {
+  const mime = (file.mimetype || '').toLowerCase().split(';')[0].trim();
+  if (ALLOWED_MIME_TO_EXT[mime]) {
+    return ALLOWED_MIME_TO_EXT[mime];
+  }
+  const rawExt = path.extname(file.originalname || '').toLowerCase();
+  if (ALLOWED_EXT_FALLBACK.has(rawExt)) {
+    return rawExt === '.jpeg' ? '.jpg' : rawExt;
+  }
+  return null;
+}
+
 export const uploadMiddleware = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => {
       cb(null, UPLOAD_DIR);
     },
     filename: (_req, file, cb) => {
-      const ext = ALLOWED_MIME_TO_EXT[file.mimetype];
+      const ext = resolveUploadExtension(file);
       if (!ext) {
         cb(new Error('Tipe file tidak diizinkan. Gunakan foto (JPG/PNG/WebP), video (MP4/WebM/MOV), atau PDF.'), '');
         return;
@@ -175,7 +201,7 @@ export const uploadMiddleware = multer({
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
-    if (!ALLOWED_MIME_TO_EXT[file.mimetype]) {
+    if (!resolveUploadExtension(file)) {
       cb(new Error('Tipe file tidak diizinkan. Gunakan foto (JPG/PNG/WebP), video (MP4/WebM/MOV), atau PDF.'));
       return;
     }

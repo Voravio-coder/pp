@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq, gte, ilike, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
@@ -1357,11 +1357,11 @@ operationsRouter.get('/documentation', optionalAuth, async (req: AuthRequest, re
 });
 
 const albumSchema = z.object({
-  title: z.string().trim().min(3).max(160),
-  description: z.string().trim().min(3).max(800),
-  category: z.string().trim().min(2).max(60),
+  title: z.string().trim().min(2, 'Judul album minimal 2 karakter.').max(160),
+  description: z.string().trim().max(800).optional(),
+  category: z.string().trim().min(2, 'Kategori album minimal 2 karakter.').max(60),
   activityId: z.number().int().positive().nullable().optional(),
-  eventDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  eventDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal kegiatan harus YYYY-MM-DD.'),
   visibility: z.enum(['publik_anggota', 'pengurus']).default('publik_anggota'),
   coverUrl: z.string().trim().max(500).nullable().optional(),
   driveFolderId: z.string().trim().max(200).nullable().optional(),
@@ -1380,6 +1380,7 @@ operationsRouter.post('/documentation/albums', requireAuth, requirePermission('d
       .insert(documentationAlbums)
       .values({
         ...parsed.data,
+        description: parsed.data.description?.trim() || `Dokumentasi ${parsed.data.title}`,
         activityId: parsed.data.activityId ?? null,
         coverUrl: sanitizeSafeUrl(parsed.data.coverUrl),
         driveFolderId: parsed.data.driveFolderId ?? null,
@@ -1482,12 +1483,12 @@ operationsRouter.post('/documentation/albums/:id/photos', requireAuth, requirePe
       await db
         .update(documentationAlbums)
         .set({ coverUrl: imageUrl })
-        .where(and(eq(documentationAlbums.id, albumId), sql`cover_url is null`));
+        .where(and(eq(documentationAlbums.id, albumId), isNull(documentationAlbums.coverUrl)));
     } else if (thumbnailUrl) {
       await db
         .update(documentationAlbums)
         .set({ coverUrl: thumbnailUrl })
-        .where(and(eq(documentationAlbums.id, albumId), sql`cover_url is null`));
+        .where(and(eq(documentationAlbums.id, albumId), isNull(documentationAlbums.coverUrl)));
     }
 
     res.status(201).json({ photo });

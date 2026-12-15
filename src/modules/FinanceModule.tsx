@@ -16,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import { DonutChart, GroupedMonthlyBarChart, CHART_PALETTE } from '../components/FinanceCharts';
-import { GoogleSheetsSyncBar } from '../components/GoogleSheetsSyncBar';
 import {
   Button,
   ConfirmDialog,
@@ -42,8 +41,7 @@ import {
   formatDateId,
   formatRupiah,
 } from '../lib/export';
-import { authFetch, getGoogleAccessToken } from '../lib/api';
-import { syncFinancialRecordsToGoogleSheets } from '../lib/google-sheets';
+import { authFetch } from '../lib/api';
 import { getJakartaToday } from '../shared/datetime';
 
 interface KasGroupItem {
@@ -263,16 +261,6 @@ export function FinanceModule({
     void loadFinance();
   }, [loadFinance]);
 
-  const tryBackgroundSync = useCallback(async () => {
-    const token = getGoogleAccessToken();
-    if (!token) return;
-    try {
-      await syncFinancialRecordsToGoogleSheets({ accessToken: token, scope: 'full' });
-    } catch {
-      // Safe fallback; recorded in sync logs
-    }
-  }, []);
-
   function openCreateModal() {
     setForm({
       type: 'pemasukan',
@@ -320,7 +308,6 @@ export function FinanceModule({
         json.orgDeficitWarning ? 'info' : 'success',
       );
       setFormOpen(false);
-      await tryBackgroundSync();
       await loadFinance();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mencatat transaksi', 'error');
@@ -347,7 +334,6 @@ export function FinanceModule({
       );
       setRejectTarget(null);
       setRejectReason('');
-      await tryBackgroundSync();
       await loadFinance();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal memproses persetujuan', 'error');
@@ -372,7 +358,6 @@ export function FinanceModule({
       if (!res.ok) throw new Error(json.error || 'Gagal menyimpan koreksi.');
       showToast('Koreksi transaksi disimpan dengan jejak audit', 'success');
       setCorrectTx(null);
-      await tryBackgroundSync();
       await loadFinance();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal koreksi transaksi', 'error');
@@ -389,7 +374,6 @@ export function FinanceModule({
       if (!res.ok) throw new Error(json.error || 'Gagal menghapus transaksi.');
       showToast('Transaksi dihapus', 'success');
       setDeleteTarget(null);
-      await tryBackgroundSync();
       await loadFinance();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menghapus', 'error');
@@ -563,9 +547,6 @@ export function FinanceModule({
           </button>
         </section>
       )}
-
-      {/* Google Sheets Integration Bar */}
-      <GoogleSheetsSyncBar onSynced={loadFinance} />
 
       {/* Controls & Actions */}
       <div className="bg-white border border-[#E4E2DC] rounded-lg p-4 space-y-3">

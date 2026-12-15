@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { authFetch } from '../lib/api';
+import { uploadFileToServer } from '../lib/upload';
 
 // ==================== TOAST SYSTEM ====================
 type ToastVariant = 'success' | 'error' | 'info';
@@ -603,24 +603,16 @@ export function FileUploader({
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > maxMb * 1024 * 1024) {
+    if (!file.type.startsWith('image/') && file.size > maxMb * 1024 * 1024) {
       showToast(`Ukuran file maksimal ${maxMb} MB`, 'error');
+      e.target.value = '';
       return;
     }
 
     setUploading(true);
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      const res = await authFetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !data.url) {
-        throw new Error(data.error || 'Gagal mengunggah berkas');
-      }
-      onUploaded(data.url);
+      const uploaded = await uploadFileToServer(file);
+      onUploaded(uploaded.url);
       showToast('Berkas berhasil diunggah', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unggahan gagal', 'error');

@@ -18,6 +18,7 @@ import {
   orgSettings,
   passwordResets,
   transactions,
+  uploadedFiles,
   users,
 } from '../../db/schema.ts';
 import { hasPermission, USER_ROLES } from '../../shared/rbac.ts';
@@ -319,11 +320,32 @@ coreRouter.post('/notifications/read-all', requireAuth, async (req: AuthRequest,
   }
 });
 
+function inferMimeFromFilename(filename: string, rawMime?: string | null): string {
+  const cleaned = (rawMime || '').toLowerCase().split(';')[0].trim();
+  if (cleaned && cleaned !== 'application/octet-stream') {
+    return cleaned === 'image/jpg' ? 'image/jpeg' : cleaned;
+  }
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  if (lower.endsWith('.ogv')) return 'video/ogg';
+  return 'application/octet-stream';
+}
+
 // Secure file upload & authenticated file serving
 coreRouter.post('/upload', requireAuth, (req: AuthRequest, res) => {
   uploadMiddleware.single('file')(req, res, async (err: unknown) => {
     if (err) {
-      const msg = err instanceof Error ? err.message : 'Unggahan file gagal.';
+      let msg = err instanceof Error ? err.message : 'Unggahan file gagal.';
+      if ((err as { code?: string })?.code === 'LIMIT_FILE_SIZE' || /file too large/i.test(msg)) {
+        msg = 'Ukuran file terlalu besar. Pastikan foto di bawah 4 MB atau kompres terlebih dahulu.';
+      }
       res.status(400).json({ error: msg });
       return;
     }
@@ -332,32 +354,90 @@ coreRouter.post('/upload', requireAuth, (req: AuthRequest, res) => {
       return;
     }
 
+    const effectiveMime = inferMimeFromFilename(req.file.filename, req.file.mimetype);
+    if (req.file.size <= 10 * 1024 * 1024) {
+      try {
+        const buffer = await fs.promises.readFile(req.file.path);
+        await db
+          .insert(uploadedFiles)
+          .values({
+            filename: req.file.filename,
+            mimetype: effectiveMime,
+            size: req.file.size,
+            dataBase64: buffer.toString('base64'),
+          })
+          .onConflictDoUpdate({
+            target: uploadedFiles.filename,
+            set: {
+              mimetype: effectiveMime,
+              size: req.file.size,
+              dataBase64: buffer.toString('base64'),
+            },
+          });
+      } catch (persistErr) {
+        console.error('Persist upload to database failed (disk fallback active):', persistErr);
+      }
+    }
+
     const url = `/api/files/${req.file.filename}`;
     await writeAuditLog({
       req,
       action: 'UPLOAD_FILE',
       entityType: 'files',
       entityId: req.file.filename,
-      details: `Mengunggah berkas (${req.file.mimetype}, ${req.file.size} bytes)`,
+      details: `Mengunggah berkas (${effectiveMime}, ${req.file.size} bytes)`,
     });
 
     res.status(201).json({
       url,
       filename: req.file.filename,
-      mimetype: req.file.mimetype,
+      mimetype: effectiveMime,
       size: req.file.size,
     });
   });
 });
 
-coreRouter.get('/files/:filename', optionalAuth, (req, res) => {
+coreRouter.get('/files/:filename', optionalAuth, async (req, res) => {
   const filename = req.params['filename'] ?? '';
   const safePath = resolveSafeUploadPath(filename);
-  if (!safePath || !fs.existsSync(safePath)) {
+  if (!safePath) {
     res.status(404).json({ error: 'Berkas tidak ditemukan.' });
     return;
   }
-  res.sendFile(safePath);
+
+  if (fs.existsSync(safePath)) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(safePath);
+    return;
+  }
+
+  try {
+    const [record] = await db
+      .select({
+        mimetype: uploadedFiles.mimetype,
+        dataBase64: uploadedFiles.dataBase64,
+      })
+      .from(uploadedFiles)
+      .where(eq(uploadedFiles.filename, filename))
+      .limit(1);
+
+    if (!record) {
+      res.status(404).json({ error: 'Berkas tidak ditemukan.' });
+      return;
+    }
+
+    const fileBuffer = Buffer.from(record.dataBase64, 'base64');
+    fs.promises.writeFile(safePath, fileBuffer).catch(() => {
+      // Best-effort local temp cache restore
+    });
+
+    res.setHeader('Content-Type', inferMimeFromFilename(filename, record.mimetype));
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(fileBuffer);
+  } catch (error) {
+    console.error('Serve persisted file error:', error);
+    res.status(500).json({ error: 'Gagal memuat berkas.' });
+  }
 });
 
 // Admin: Users & Roles Management

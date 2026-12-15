@@ -1,4 +1,5 @@
 import express from 'express';
+import { getPostgresPool } from '../db/index.ts';
 import { agendaFinanceRouter } from './routes/agenda-finance.ts';
 import { authRouter } from './routes/auth.ts';
 import { coreRouter } from './routes/core.ts';
@@ -21,8 +22,15 @@ export function createApiApp(): express.Express {
   });
 
   app.use('/api', globalApiLimiter);
-  app.use('/api', async (_req, _res, next) => {
+  app.use('/api', async (req, res, next) => {
     try {
+      if (Boolean(process.env['VERCEL']) && !getPostgresPool() && req.path !== '/auth/public-config') {
+        res.status(503).json({
+          error:
+            'Database Supabase belum terhubung di Vercel. Tambahkan Environment Variable DATABASE_URL pada pengaturan proyek Vercel lalu lakukan Redeploy.',
+        });
+        return;
+      }
       await ensureInitialOrgData();
       next();
     } catch (err) {

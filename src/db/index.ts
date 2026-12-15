@@ -114,4 +114,8 @@ export async function verifyDatabaseConnection(): Promise<void> {
   }
 }
 
+export function getPostgresPool(): Pool | undefined {
+  return global._postgresPool;
+}
+
 export { db };

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Calendar,
-  FileSpreadsheet,
   List,
   MapPin,
   Pencil,
@@ -228,10 +227,10 @@ export function ActivitiesModule({
         endAt: `${form.endDate}T${form.endTime || '12:00'}`,
         picMemberId: form.picMemberId ? Number(form.picMemberId) : null,
         divisionId: form.divisionId ? Number(form.divisionId) : null,
-        budgetPlanned: Number(form.budgetPlanned) || 0,
-        contributionPerPerson: Number(form.contributionPerPerson) || 0,
-        paymentDeadline: form.paymentDeadline || null,
-        targetParticipants: Number(form.targetParticipants) || 20,
+        budgetPlanned: Math.max(0, Math.round(Number(form.budgetPlanned) || 0)),
+        contributionPerPerson: Math.max(0, Math.round(Number(form.contributionPerPerson) || 0)),
+        paymentDeadline: form.paymentDeadline.trim() || null,
+        targetParticipants: Math.max(1, Math.round(Number(form.targetParticipants) || 20)),
         status: form.status,
         coverImageUrl: form.coverImageUrl.trim() || null,
         reportSummary: form.reportSummary.trim() || null,
@@ -435,10 +434,6 @@ export function ActivitiesModule({
                             {formatRupiah(act.remainingBalance)}
                           </strong>
                         </span>
-                        <span className="inline-flex items-center gap-1">
-                          <FileSpreadsheet className="w-3 h-3" />
-                          {act.sheetsSyncStatus === 'tersinkron' ? 'Sheets OK' : 'Belum Sinkron'}
-                        </span>
                       </div>
                     </div>
                   )}
@@ -606,6 +601,7 @@ function AgendaFormContent({
       <FormField label="Nama Agenda" required>
         <Input
           required
+          minLength={2}
           value={form.title}
           onChange={(e) => setForm({ ...form, title: e.target.value })}
           placeholder="Contoh: Bakar-Bakar Bersama"
@@ -743,6 +739,7 @@ function AgendaFormContent({
       <FormField label="Lokasi Kegiatan" required>
         <Input
           required
+          minLength={2}
           value={form.location}
           onChange={(e) => setForm({ ...form, location: e.target.value })}
           placeholder="Contoh: Lapangan Taman Edelweiss RT 11 / RW 12"
@@ -752,6 +749,7 @@ function AgendaFormContent({
       <FormField label="Deskripsi Kegiatan" required>
         <Textarea
           required
+          minLength={2}
           rows={3}
           value={form.description}
           onChange={(e) => setForm({ ...form, description: e.target.value })}

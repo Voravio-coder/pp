@@ -25,9 +25,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { DonutChart } from '../components/FinanceCharts';
-import { GoogleSheetsSyncBar } from '../components/GoogleSheetsSyncBar';
 import {
-  GoogleWorkspaceButton,
   MediaLightboxModal,
   MediaThumbnailCard,
   type MediaItemData,
@@ -57,13 +55,8 @@ import {
   formatDateTimeId,
   formatRupiah,
 } from '../lib/export';
-import { authFetch, getGoogleAccessToken } from '../lib/api';
-import {
-  deleteDriveFile,
-  ensureAgendaDriveFolder,
-  uploadMediaToDrive,
-} from '../lib/google-drive';
-import { syncFinancialRecordsToGoogleSheets } from '../lib/google-sheets';
+import { authFetch } from '../lib/api';
+import { uploadFileToServer } from '../lib/upload';
 import { getJakartaToday } from '../shared/datetime';
 
 export interface AgendaFinanceBundle {
@@ -245,8 +238,7 @@ export function AgendaDetailWorkspace({
   onBack: () => void;
   onEditAgenda?: () => void;
 }) {
-  const { can, orgConfig, user, workspaceConnected, connectGoogleWorkspace, markWorkspaceDisconnected } =
-    useAuth();
+  const { can, orgConfig, user } = useAuth();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<DetailTab>('ringkasan');
@@ -313,13 +305,12 @@ export function AgendaDetailWorkspace({
   const [completeSummary, setCompleteSummary] = useState('');
   const [completing, setCompleting] = useState(false);
 
-  // Documentation & Google Drive Media state
+  // Documentation media state
   const [albumOpen, setAlbumOpen] = useState(false);
   const [albumTitle, setAlbumTitle] = useState('');
   const [albumDesc, setAlbumDesc] = useState('');
   const [albumCover, setAlbumCover] = useState('');
   const [savingAlbum, setSavingAlbum] = useState(false);
-  const [connectingDrive, setConnectingDrive] = useState(false);
   const [uploadingAlbumId, setUploadingAlbumId] = useState<number | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadStatusText, setUploadStatusText] = useState('');
@@ -352,21 +343,6 @@ export function AgendaDetailWorkspace({
   useEffect(() => {
     void loadBundle();
   }, [loadBundle]);
-
-  // Auto-sync to Google Sheets ONLY if Google token is already active in memory from prior consent
-  const tryBackgroundSheetsSync = useCallback(async () => {
-    const token = getGoogleAccessToken();
-    if (!token) return;
-    try {
-      await syncFinancialRecordsToGoogleSheets({
-        accessToken: token,
-        activityId,
-        scope: 'agenda',
-      });
-    } catch {
-      // Failure is logged safely in DB; user can retry via GoogleSheetsSyncBar
-    }
-  }, [activityId]);
 
   const filteredParticipants = useMemo(() => {
     if (!bundle) return [];
@@ -506,7 +482,6 @@ export function AgendaDetailWorkspace({
         'success',
       );
       setPayOpen(false);
-      await tryBackgroundSheetsSync();
       await loadBundle();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mencatat pembayaran', 'error');
@@ -548,7 +523,6 @@ export function AgendaDetailWorkspace({
         json.agendaDeficitWarning || json.orgDeficitWarning ? 'info' : 'success',
       );
       setExpOpen(false);
-      await tryBackgroundSheetsSync();
       await loadBundle();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mencatat pengeluaran', 'error');
@@ -581,7 +555,6 @@ export function AgendaDetailWorkspace({
         'success',
       );
       setCorrectTx(null);
-      await tryBackgroundSheetsSync();
       await loadBundle();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mengoreksi transaksi', 'error');
@@ -602,7 +575,6 @@ export function AgendaDetailWorkspace({
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error || 'Gagal memproses transaksi.');
       showToast(decision === 'disetujui' ? 'Transaksi dikonfirmasi' : 'Transaksi ditolak', 'success');
-      await tryBackgroundSheetsSync();
       await loadBundle();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal memproses persetujuan', 'error');
@@ -621,7 +593,6 @@ export function AgendaDetailWorkspace({
 
       showToast('Agenda diselesaikan. Laporan akhir disimpan dan transaksi dikunci.', 'success');
       setCompleteOpen(false);
-      await tryBackgroundSheetsSync();
       await loadBundle();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menyelesaikan agenda', 'error');
@@ -674,7 +645,8 @@ export function AgendaDetailWorkspace({
           coverUrl: albumCover.trim() || null,
         }),
       });
-      if (!res.ok) throw new Error('Gagal membuat album dokumentasi.');
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Gagal membuat album dokumentasi.');
       showToast('Album dokumentasi terhubung ke agenda', 'success');
       setAlbumOpen(false);
       setAlbumTitle('');
@@ -688,18 +660,6 @@ export function AgendaDetailWorkspace({
     }
   }
 
-  async function handleConnectDrive() {
-    setConnectingDrive(true);
-    try {
-      await connectGoogleWorkspace();
-      showToast('Google Drive terhubung. Media akan diunggah otomatis ke folder agenda.', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive', 'error');
-    } finally {
-      setConnectingDrive(false);
-    }
-  }
-
   async function handleAlbumMediaUpload(
     album: AgendaFinanceBundle['albums'][number],
     e: React.ChangeEvent<HTMLInputElement>,
@@ -710,91 +670,35 @@ export function AgendaDetailWorkspace({
 
     setUploadingAlbumId(album.id);
     try {
-      let folderId = album.driveFolderId || null;
-
-      if (workspaceConnected) {
-        setUploadStatusText('Menyiapkan folder agenda di Google Drive...');
-        setUploadProgress(5);
-        const folder = await ensureAgendaDriveFolder(album.title, folderId);
-        if (folder.folderId !== folderId) {
-          folderId = folder.folderId;
-          await authFetch(`/api/documentation/albums/${album.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({
-              driveFolderId: folder.folderId,
-              driveFolderUrl: folder.folderUrl,
-            }),
-          });
-        }
-      }
-
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        const caption = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+        const caption =
+          file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Dokumentasi Agenda';
 
-        if (workspaceConnected && folderId) {
-          setUploadStatusText(`Mengunggah ke Google Drive (${i + 1}/${files.length}): ${file.name}`);
-          const uploaded = await uploadMediaToDrive({
-            file,
-            folderId,
-            onProgress: (pct) => setUploadProgress(pct),
-          });
-          const saveRes = await authFetch(`/api/documentation/albums/${album.id}/photos`, {
-            method: 'POST',
-            body: JSON.stringify({
-              imageUrl: uploaded.imageUrl,
-              caption,
-              mediaType: uploaded.mediaType,
-              driveFileId: uploaded.driveFileId,
-              mimeType: uploaded.mimeType,
-              thumbnailUrl: uploaded.thumbnailUrl,
-            }),
-          });
-          if (!saveRes.ok) throw new Error('Gagal menyimpan metadata media Drive.');
-        } else {
-          if (file.size > 50 * 1024 * 1024) {
-            throw new Error(
-              `Ukuran ${file.name} melebihi batas unggahan lokal 50 MB. Hubungkan Google Drive untuk file besar.`,
-            );
-          }
-          setUploadStatusText(`Mengunggah media (${i + 1}/${files.length}): ${file.name}`);
-          setUploadProgress(40);
-          const fd = new FormData();
-          fd.append('file', file);
-          const upRes = await authFetch('/api/upload', { method: 'POST', body: fd });
-          const upJson = (await upRes.json()) as { url?: string; error?: string };
-          if (!upRes.ok || !upJson.url) throw new Error(upJson.error || 'Gagal mengunggah media.');
+        setUploadStatusText(`Mengunggah media (${i + 1}/${files.length}): ${file.name}`);
+        setUploadProgress(Math.round(((i + 0.3) / files.length) * 100));
+        const uploaded = await uploadFileToServer(file);
 
-          setUploadProgress(85);
-          const isVid = file.type.startsWith('video/');
-          const saveRes = await authFetch(`/api/documentation/albums/${album.id}/photos`, {
-            method: 'POST',
-            body: JSON.stringify({
-              imageUrl: upJson.url,
-              caption,
-              mediaType: isVid ? 'video' : 'image',
-              mimeType: file.type || null,
-            }),
-          });
-          if (!saveRes.ok) throw new Error('Gagal menyimpan media ke album.');
-        }
+        setUploadProgress(Math.round(((i + 0.85) / files.length) * 100));
+        const isVid = uploaded.mimetype.startsWith('video/') || file.type.startsWith('video/');
+        const saveRes = await authFetch(`/api/documentation/albums/${album.id}/photos`, {
+          method: 'POST',
+          body: JSON.stringify({
+            imageUrl: uploaded.url,
+            caption,
+            mediaType: isVid ? 'video' : 'image',
+            mimeType: uploaded.mimetype || file.type || null,
+          }),
+        });
+        const saveJson = (await saveRes.json()) as { error?: string };
+        if (!saveRes.ok) throw new Error(saveJson.error || 'Gagal menyimpan media ke album.');
       }
 
-      showToast(
-        workspaceConnected
-          ? `${files.length} foto/video diunggah ke Google Drive & siap diputar di website`
-          : `${files.length} media berhasil ditambahkan ke album`,
-        'success',
-      );
+      setUploadProgress(100);
+      showToast(`${files.length} media berhasil ditambahkan ke album`, 'success');
       await loadBundle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengunggah media';
-      if (msg === 'GOOGLE_TOKEN_EXPIRED' || msg === 'GOOGLE_NOT_CONNECTED') {
-        markWorkspaceDisconnected();
-        showToast('Sesi Google Drive berakhir. Klik Hubungkan Google Drive untuk melanjutkan.', 'error');
-      } else {
-        showToast(msg, 'error');
-      }
+      showToast(err instanceof Error ? err.message : 'Gagal mengunggah media', 'error');
     } finally {
       setUploadingAlbumId(null);
       setUploadProgress(null);
@@ -805,13 +709,11 @@ export function AgendaDetailWorkspace({
   async function handleDeleteMedia() {
     if (!deleteMediaTarget) return;
     try {
-      if (deleteMediaTarget.driveFileId && workspaceConnected) {
-        await deleteDriveFile(deleteMediaTarget.driveFileId);
-      }
       const res = await authFetch(`/api/documentation/photos/${deleteMediaTarget.id}`, {
         method: 'DELETE',
       });
-      if (!res.ok) throw new Error('Gagal menghapus media.');
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Gagal menghapus media.');
       showToast('Media dokumentasi dihapus', 'success');
       setDeleteMediaTarget(null);
       await loadBundle();
@@ -1055,18 +957,6 @@ export function AgendaDetailWorkspace({
             sementara ditanggung oleh Kas Organisasi.
           </span>
         </div>
-      )}
-
-      {/* Google Sheets Sync Status Bar */}
-      {bundle.canViewFinance && (
-        <GoogleSheetsSyncBar
-          activityId={activity.id}
-          activityTitle={activity.title}
-          syncStatus={activity.sheetsSyncStatus}
-          lastSyncedAt={activity.sheetsLastSyncedAt}
-          syncError={activity.sheetsSyncError}
-          onSynced={loadBundle}
-        />
       )}
 
       {/* Navigation Tabs */}
@@ -1804,23 +1694,10 @@ export function AgendaDetailWorkspace({
                 Dokumentasi Foto & Video Kegiatan
               </h3>
               <p className="text-xs text-[#5C6770]">
-                Unggah foto atau video langsung ke Google Drive folder agenda ini dan putar secara real time di website.
+                Unggah foto atau video dokumentasi agenda ini untuk dilihat dan diputar langsung di website.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {can('docs:write') &&
-                (workspaceConnected ? (
-                  <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] text-xs font-semibold text-[#15803D]">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Google Drive Terhubung
-                  </span>
-                ) : (
-                  <GoogleWorkspaceButton
-                    label="Hubungkan Google Drive"
-                    loading={connectingDrive}
-                    onClick={handleConnectDrive}
-                  />
-                ))}
               {can('docs:write') && (
                 <Button type="button" size="sm" onClick={() => setAlbumOpen(true)}>
                   <Plus className="w-3.5 h-3.5" />
@@ -1886,7 +1763,7 @@ export function AgendaDetailWorkspace({
                         <input
                           type="file"
                           multiple
-                          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
+                          accept="image/*,video/mp4,video/webm,video/quicktime"
                           disabled={uploadingAlbumId !== null}
                           onChange={(e) => handleAlbumMediaUpload(alb, e)}
                           className="sr-only"
@@ -2572,17 +2449,18 @@ export function AgendaDetailWorkspace({
           <FormField label="Judul Album" required>
             <Input
               required
+              minLength={2}
               value={albumTitle}
               onChange={(e) => setAlbumTitle(e.target.value)}
               placeholder={`Dokumentasi ${activity.title}`}
             />
           </FormField>
-          <FormField label="Keterangan Singkat" required>
+          <FormField label="Keterangan Singkat">
             <Textarea
-              required
               rows={2}
               value={albumDesc}
               onChange={(e) => setAlbumDesc(e.target.value)}
+              placeholder="Opsional..."
             />
           </FormField>
           <FormField label="Foto Sampul Album">

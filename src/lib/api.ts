@@ -1,19 +1,5 @@
-export const WORKSPACE_SCOPES = [
-  'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/drive.file',
-] as const;
-
-// In-memory only caches (never persisted to localStorage/sessionStorage)
-let cachedGoogleAccessToken: string | null = null;
+// In-memory only session token cache (never persisted to localStorage/sessionStorage)
 let memorySessionToken: string | null = null;
-
-export function getGoogleAccessToken(): string | null {
-  return cachedGoogleAccessToken;
-}
-
-export function clearGoogleAccessToken(): void {
-  cachedGoogleAccessToken = null;
-}
 
 export function setMemorySessionToken(token: string | null) {
   memorySessionToken = token;
@@ -22,14 +8,6 @@ export function setMemorySessionToken(token: string | null) {
 export function getMemorySessionToken(): string | null {
   return memorySessionToken;
 }
-
-export async function connectGoogleSheetsAccess(): Promise<string> {
-  throw new Error(
-    'Integrasi Google OAuth tidak aktif. Gunakan ekspor PDF/Excel atau unggahan file langsung di aplikasi.',
-  );
-}
-
-export const connectGoogleWorkspaceAccess = connectGoogleSheetsAccess;
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);

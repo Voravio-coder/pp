@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Camera,
-  CheckCircle2,
   ExternalLink,
   FileText,
   Film,
@@ -11,7 +10,6 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  GoogleWorkspaceButton,
   MediaLightboxModal,
   MediaThumbnailCard,
   type MediaItemData,
@@ -35,11 +33,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { formatDateId } from '../lib/export';
 import { authFetch } from '../lib/api';
-import {
-  deleteDriveFile,
-  ensureAgendaDriveFolder,
-  uploadMediaToDrive,
-} from '../lib/google-drive';
+import { uploadFileToServer } from '../lib/upload';
 import { getJakartaToday } from '../shared/datetime';
 
 // ==================== ANNOUNCEMENTS MODULE ====================
@@ -430,7 +424,7 @@ interface AlbumRow {
 }
 
 export function DocumentationModule() {
-  const { can, workspaceConnected, connectGoogleWorkspace, markWorkspaceDisconnected } = useAuth();
+  const { can } = useAuth();
   const { showToast } = useToast();
 
   const [albums, setAlbums] = useState<AlbumRow[]>([]);
@@ -442,7 +436,6 @@ export function DocumentationModule() {
   const [deleteMediaTarget, setDeleteMediaTarget] = useState<PhotoItem | null>(null);
   const [albumFormOpen, setAlbumFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [connectingDrive, setConnectingDrive] = useState(false);
 
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadStatusText, setUploadStatusText] = useState<string>('');
@@ -477,18 +470,6 @@ export function DocumentationModule() {
     void loadAlbums();
   }, [loadAlbums]);
 
-  async function handleConnectDrive() {
-    setConnectingDrive(true);
-    try {
-      await connectGoogleWorkspace();
-      showToast('Google Drive terhubung. Media akan diunggah otomatis ke folder agenda.', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive', 'error');
-    } finally {
-      setConnectingDrive(false);
-    }
-  }
-
   async function handleCreateAlbum(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -519,93 +500,38 @@ export function DocumentationModule() {
 
     setSaving(true);
     try {
-      let folderId = selectedAlbum.driveFolderId || null;
-
-      if (workspaceConnected) {
-        setUploadStatusText('Menyiapkan folder agenda di Google Drive...');
-        setUploadProgress(5);
-        const folder = await ensureAgendaDriveFolder(selectedAlbum.title, folderId);
-        if (folder.folderId !== folderId) {
-          folderId = folder.folderId;
-          await authFetch(`/api/documentation/albums/${selectedAlbum.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({
-              driveFolderId: folder.folderId,
-              driveFolderUrl: folder.folderUrl,
-            }),
-          });
-        }
-      }
-
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const caption =
-          files.length === 1 && mediaCaption.trim()
+          (files.length === 1 && mediaCaption.trim()
             ? mediaCaption.trim()
-            : file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+            : file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim()) || 'Dokumentasi Kegiatan';
 
-        if (workspaceConnected && folderId) {
-          setUploadStatusText(`Mengunggah ke Google Drive (${i + 1}/${files.length}): ${file.name}`);
-          const uploaded = await uploadMediaToDrive({
-            file,
-            folderId,
-            onProgress: (pct) => setUploadProgress(pct),
-          });
-          const saveRes = await authFetch(`/api/documentation/albums/${selectedAlbum.id}/photos`, {
-            method: 'POST',
-            body: JSON.stringify({
-              imageUrl: uploaded.imageUrl,
-              caption,
-              mediaType: uploaded.mediaType,
-              driveFileId: uploaded.driveFileId,
-              mimeType: uploaded.mimeType,
-              thumbnailUrl: uploaded.thumbnailUrl,
-            }),
-          });
-          if (!saveRes.ok) throw new Error('Gagal menyimpan metadata media Drive.');
-        } else {
-          if (file.size > 50 * 1024 * 1024) {
-            throw new Error(`Ukuran ${file.name} melebihi batas unggahan lokal 50 MB. Hubungkan Google Drive untuk file besar.`);
-          }
-          setUploadStatusText(`Mengunggah media (${i + 1}/${files.length}): ${file.name}`);
-          setUploadProgress(40);
-          const fd = new FormData();
-          fd.append('file', file);
-          const upRes = await authFetch('/api/upload', { method: 'POST', body: fd });
-          const upJson = (await upRes.json()) as { url?: string; error?: string };
-          if (!upRes.ok || !upJson.url) throw new Error(upJson.error || 'Gagal mengunggah media.');
+        setUploadStatusText(`Mengunggah media (${i + 1}/${files.length}): ${file.name}`);
+        setUploadProgress(Math.round(((i + 0.3) / files.length) * 100));
+        const uploaded = await uploadFileToServer(file);
 
-          setUploadProgress(85);
-          const isVid = file.type.startsWith('video/');
-          const saveRes = await authFetch(`/api/documentation/albums/${selectedAlbum.id}/photos`, {
-            method: 'POST',
-            body: JSON.stringify({
-              imageUrl: upJson.url,
-              caption,
-              mediaType: isVid ? 'video' : 'image',
-              mimeType: file.type || null,
-            }),
-          });
-          if (!saveRes.ok) throw new Error('Gagal menyimpan media ke album.');
-        }
+        setUploadProgress(Math.round(((i + 0.85) / files.length) * 100));
+        const isVid = uploaded.mimetype.startsWith('video/') || file.type.startsWith('video/');
+        const saveRes = await authFetch(`/api/documentation/albums/${selectedAlbum.id}/photos`, {
+          method: 'POST',
+          body: JSON.stringify({
+            imageUrl: uploaded.url,
+            caption,
+            mediaType: isVid ? 'video' : 'image',
+            mimeType: uploaded.mimetype || file.type || null,
+          }),
+        });
+        const saveJson = (await saveRes.json()) as { error?: string };
+        if (!saveRes.ok) throw new Error(saveJson.error || 'Gagal menyimpan media ke album.');
       }
 
+      setUploadProgress(100);
       setMediaCaption('');
-      showToast(
-        workspaceConnected
-          ? `${files.length} media diunggah ke Google Drive & siap diputar di website`
-          : `${files.length} media berhasil ditambahkan ke album`,
-        'success',
-      );
+      showToast(`${files.length} media berhasil ditambahkan ke album`, 'success');
       await loadAlbums();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengunggah media';
-      if (msg === 'GOOGLE_TOKEN_EXPIRED' || msg === 'GOOGLE_NOT_CONNECTED') {
-        markWorkspaceDisconnected();
-        showToast('Sesi Google Drive berakhir. Klik Hubungkan Google Drive untuk melanjutkan.', 'error');
-      } else {
-        showToast(msg, 'error');
-      }
+      showToast(err instanceof Error ? err.message : 'Gagal mengunggah media', 'error');
     } finally {
       setSaving(false);
       setUploadProgress(null);
@@ -616,13 +542,11 @@ export function DocumentationModule() {
   async function handleDeleteMedia() {
     if (!deleteMediaTarget) return;
     try {
-      if (deleteMediaTarget.driveFileId && workspaceConnected) {
-        await deleteDriveFile(deleteMediaTarget.driveFileId);
-      }
       const res = await authFetch(`/api/documentation/photos/${deleteMediaTarget.id}`, {
         method: 'DELETE',
       });
-      if (!res.ok) throw new Error('Gagal menghapus media.');
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Gagal menghapus media.');
       showToast('Media dokumentasi dihapus', 'success');
       setDeleteMediaTarget(null);
       await loadAlbums();
@@ -643,19 +567,6 @@ export function DocumentationModule() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {can('docs:write') &&
-            (workspaceConnected ? (
-              <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] text-xs font-semibold text-[#15803D]">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Google Drive Terhubung
-              </span>
-            ) : (
-              <GoogleWorkspaceButton
-                label="Hubungkan Google Drive"
-                loading={connectingDrive}
-                onClick={handleConnectDrive}
-              />
-            ))}
           {can('docs:write') && (
             <Button type="button" size="sm" onClick={() => setAlbumFormOpen(true)}>
               <Plus className="w-3.5 h-3.5" />
@@ -764,18 +675,9 @@ export function DocumentationModule() {
                       Unggah Foto atau Video Dokumentasi
                     </p>
                     <p className="text-[11px] text-[#5C6770]">
-                      {workspaceConnected
-                        ? `Terhubung ke Google Drive — otomatis masuk ke folder "${selectedAlbum.title}"`
-                        : 'Hubungkan Google Drive agar foto & video tersimpan langsung di Drive organisasi.'}
+                      Foto dikompres otomatis sebelum disimpan agar pengunggahan cepat dan stabil.
                     </p>
                   </div>
-                  {!workspaceConnected && (
-                    <GoogleWorkspaceButton
-                      label="Hubungkan Drive"
-                      loading={connectingDrive}
-                      onClick={handleConnectDrive}
-                    />
-                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
@@ -802,7 +704,7 @@ export function DocumentationModule() {
                       <input
                         type="file"
                         multiple
-                        accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
+                        accept="image/*,video/mp4,video/webm,video/quicktime"
                         onChange={handleMediaFilesSelected}
                         className="sr-only"
                         disabled={saving}
@@ -862,9 +764,7 @@ export function DocumentationModule() {
         onClose={() => setDeleteMediaTarget(null)}
         onConfirm={handleDeleteMedia}
         title="Hapus Media Dokumentasi"
-        message={`Hapus "${deleteMediaTarget?.caption}" dari album dokumentasi${
-          deleteMediaTarget?.driveFileId ? ' dan Google Drive' : ''
-        }?`}
+        message={`Hapus "${deleteMediaTarget?.caption}" dari album dokumentasi ini?`}
       />
 
       {/* New Album Modal */}
@@ -873,6 +773,7 @@ export function DocumentationModule() {
           <FormField label="Judul Album" required>
             <Input
               required
+              minLength={2}
               value={albumForm.title}
               onChange={(e) => setAlbumForm({ ...albumForm, title: e.target.value })}
             />
@@ -910,9 +811,8 @@ export function DocumentationModule() {
               </Select>
             </FormField>
           </div>
-          <FormField label="Deskripsi Album" required>
+          <FormField label="Deskripsi Album">
             <Textarea
-              required
               rows={3}
               value={albumForm.description}
               onChange={(e) => setAlbumForm({ ...albumForm, description: e.target.value })}

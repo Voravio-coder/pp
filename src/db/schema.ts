@@ -374,6 +374,15 @@ export const auditLogs = pgTable('audit_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const uploadedFiles = pgTable('uploaded_files', {
+  id: serial('id').primaryKey(),
+  filename: text('filename').notNull().unique(),
+  mimetype: text('mimetype').notNull(),
+  size: integer('size').notNull(),
+  dataBase64: text('data_base64').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const membersRelations = relations(members, ({ one }) => ({
   division: one(divisions, {
     fields: [members.divisionId],

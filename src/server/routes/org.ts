@@ -770,12 +770,12 @@ orgRouter.get('/activities/:id', optionalAuth, async (req, res) => {
 });
 
 const activitySchema = z.object({
-  title: z.string().trim().min(3).max(150),
-  description: z.string().trim().min(5).max(2000),
-  category: z.string().trim().min(2).max(60),
-  location: z.string().trim().min(2).max(200),
-  startAt: z.string().trim().min(10).max(40),
-  endAt: z.string().trim().min(10).max(40),
+  title: z.string().trim().min(2, 'Nama agenda minimal 2 karakter.').max(150),
+  description: z.string().trim().min(2, 'Deskripsi kegiatan minimal 2 karakter.').max(2000),
+  category: z.string().trim().min(2, 'Kategori kegiatan minimal 2 karakter.').max(60),
+  location: z.string().trim().min(2, 'Lokasi kegiatan minimal 2 karakter.').max(200),
+  startAt: z.string().trim().min(10, 'Waktu mulai tidak valid.').max(40),
+  endAt: z.string().trim().min(10, 'Waktu selesai tidak valid.').max(40),
   picMemberId: z.number().int().positive().nullable().optional(),
   divisionId: z.number().int().positive().nullable().optional(),
   budgetPlanned: z.number().int().min(0),

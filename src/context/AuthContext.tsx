@@ -1,11 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import {
-  authFetch,
-  clearGoogleAccessToken,
-  connectGoogleSheetsAccess,
-  getGoogleAccessToken,
-  setMemorySessionToken,
-} from '../lib/api';
+import { authFetch, setMemorySessionToken } from '../lib/api';
 import type { Permission, UserRole } from '../shared/rbac';
 
 export interface UserProfile {
@@ -54,14 +48,8 @@ interface AuthContextValue {
   permissions: Set<Permission>;
   orgConfig: OrgSettingsData;
   loginHistory: LoginHistoryRow[];
-  sheetsConnected: boolean;
-  workspaceConnected: boolean;
   can: (perm: Permission) => boolean;
   refreshSession: () => Promise<void>;
-  connectGoogleSheets: () => Promise<string>;
-  connectGoogleWorkspace: () => Promise<string>;
-  markSheetsDisconnected: () => void;
-  markWorkspaceDisconnected: () => void;
   loginLocal: (email: string, password: string) => Promise<void>;
   registerLocal: (displayName: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -98,14 +86,8 @@ const AuthContext = createContext<AuthContextValue>({
   permissions: new Set(),
   orgConfig: DEFAULT_ORG,
   loginHistory: [],
-  sheetsConnected: false,
-  workspaceConnected: false,
   can: () => false,
   refreshSession: async () => {},
-  connectGoogleSheets: async () => '',
-  connectGoogleWorkspace: async () => '',
-  markSheetsDisconnected: () => {},
-  markWorkspaceDisconnected: () => {},
   loginLocal: async () => {},
   registerLocal: async () => {},
   logout: async () => {},
@@ -118,7 +100,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [permissions, setPermissions] = useState<Set<Permission>>(new Set());
   const [orgConfig, setOrgConfig] = useState<OrgSettingsData>(DEFAULT_ORG);
   const [loginHistory, setLoginHistory] = useState<LoginHistoryRow[]>([]);
-  const [sheetsConnected, setSheetsConnected] = useState<boolean>(() => Boolean(getGoogleAccessToken()));
 
   const loadPublicConfig = useCallback(async () => {
     try {
@@ -148,7 +129,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setPermissions(new Set(data.permissions));
         if (data.orgSettings) setOrgConfig(data.orgSettings);
         setLoginHistory(data.loginHistory ?? []);
-        setSheetsConnected(Boolean(getGoogleAccessToken()));
         return;
       }
       setUser(null);
@@ -198,18 +178,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadPublicConfig]);
 
-  const connectGoogleSheets = useCallback(async () => {
-    const token = await connectGoogleSheetsAccess();
-    setSheetsConnected(true);
-    await refreshSession();
-    return token;
-  }, [refreshSession]);
-
-  const markSheetsDisconnected = useCallback(() => {
-    clearGoogleAccessToken();
-    setSheetsConnected(false);
-  }, []);
-
   const loginLocal = useCallback(
     async (email: string, password: string) => {
       const res = await authFetch('/api/auth/login', {
@@ -244,8 +212,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     setMemorySessionToken(null);
-    clearGoogleAccessToken();
-    setSheetsConnected(false);
     await authFetch('/api/auth/logout', {
       method: 'POST',
     });
@@ -267,14 +233,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         permissions,
         orgConfig,
         loginHistory,
-        sheetsConnected,
-        workspaceConnected: sheetsConnected,
         can,
         refreshSession,
-        connectGoogleSheets,
-        connectGoogleWorkspace: connectGoogleSheets,
-        markSheetsDisconnected,
-        markWorkspaceDisconnected: markSheetsDisconnected,
         loginLocal,
         registerLocal,
         logout,
