@@ -10,9 +10,11 @@ import {
   governanceTerms,
   members,
   notifications,
+  transactionRevisions,
   transactions,
 } from '../../db/schema.ts';
 import { hasPermission } from '../../shared/rbac.ts';
+import { getJakartaToday } from '../../shared/datetime.ts';
 import {
   type AuthRequest,
   optionalAuth,
@@ -214,22 +216,63 @@ orgRouter.get('/members/:id', optionalAuth, async (req: AuthRequest, res) => {
 });
 
 const memberPayloadSchema = z.object({
-  memberCode: z.string().trim().min(3).max(40),
-  fullName: z.string().trim().min(2).max(120),
-  gender: z.enum(['L', 'P']),
-  birthPlace: z.string().trim().min(2).max(80),
-  birthDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal lahir YYYY-MM-DD'),
-  address: z.string().trim().min(5).max(300),
-  phone: z.string().trim().min(6).max(30),
-  email: z.string().trim().email().max(120),
-  joinDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal bergabung YYYY-MM-DD'),
-  status: z.enum(['aktif', 'cuti', 'alumni', 'nonaktif']),
-  positionTitle: z.string().trim().min(2).max(100),
+  memberCode: z.string().trim().max(40).optional().default(''),
+  fullName: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter.').max(120),
+  gender: z.enum(['L', 'P']).default('L'),
+  birthPlace: z.string().trim().max(80).optional().default(''),
+  birthDate: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Format tanggal lahir YYYY-MM-DD')
+    .optional()
+    .default(''),
+  address: z.string().trim().max(300).optional().default(''),
+  phone: z.string().trim().max(30).optional().default(''),
+  email: z
+    .string()
+    .trim()
+    .max(120)
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Format email tidak valid.')
+    .optional()
+    .default(''),
+  joinDate: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Format tanggal bergabung YYYY-MM-DD')
+    .optional()
+    .default(''),
+  status: z.enum(['aktif', 'cuti', 'alumni', 'nonaktif']).default('aktif'),
+  positionTitle: z.string().trim().max(100).optional().default('Anggota'),
   divisionId: z.number().int().positive().nullable().optional(),
   photoUrl: z.string().trim().max(500).nullable().optional(),
   activityScore: z.number().int().min(0).max(100).optional(),
   bio: z.string().trim().max(600).nullable().optional(),
 });
+
+function buildMemberInsertFields(
+  data: z.infer<typeof memberPayloadSchema>,
+  fallbackCodeSuffix: string,
+) {
+  const today = getJakartaToday();
+  const code = data.memberCode.trim() || `KR-${today.slice(0, 4)}-${fallbackCodeSuffix}`;
+  return {
+    memberCode: code,
+    fullName: data.fullName.trim(),
+    gender: data.gender || 'L',
+    birthPlace: data.birthPlace.trim() || '-',
+    birthDate: data.birthDate.trim() || '2005-01-01',
+    address: data.address.trim() || 'Perumahan Taman Edelweiss RT 11 / RW 12',
+    phone: data.phone.trim() || '-',
+    email: data.email.trim(),
+    joinDate: data.joinDate.trim() || today,
+    status: data.status || 'aktif',
+    positionTitle: data.positionTitle.trim() || 'Anggota',
+    divisionId: data.divisionId ?? null,
+    photoUrl: sanitizeSafeUrl(data.photoUrl),
+    activityScore: data.activityScore ?? 75,
+    bio: data.bio ?? null,
+  };
+}
 
 orgRouter.post('/members', requireAuth, requirePermission('members:write'), async (req: AuthRequest, res) => {
   try {
@@ -239,16 +282,11 @@ orgRouter.post('/members', requireAuth, requirePermission('members:write'), asyn
       return;
     }
 
-    const safePhoto = sanitizeSafeUrl(parsed.data.photoUrl);
+    const suffix = `${Date.now().toString().slice(-4)}${Math.floor(10 + Math.random() * 89)}`;
+    const valuesToInsert = buildMemberInsertFields(parsed.data, suffix);
     const [created] = await db
       .insert(members)
-      .values({
-        ...parsed.data,
-        divisionId: parsed.data.divisionId ?? null,
-        photoUrl: safePhoto,
-        activityScore: parsed.data.activityScore ?? 75,
-        bio: parsed.data.bio ?? null,
-      })
+      .values(valuesToInsert)
       .returning();
 
     await writeAuditLog({
@@ -281,13 +319,31 @@ orgRouter.patch('/members/:id', requireAuth, requirePermission('members:write'),
     }
 
     const safePhoto = parsed.data.photoUrl !== undefined ? sanitizeSafeUrl(parsed.data.photoUrl) : undefined;
+    const updatePatch: Record<string, unknown> = {
+      ...(parsed.data.fullName !== undefined ? { fullName: parsed.data.fullName.trim() } : {}),
+      ...(parsed.data.memberCode ? { memberCode: parsed.data.memberCode.trim() } : {}),
+      ...(parsed.data.gender !== undefined ? { gender: parsed.data.gender } : {}),
+      ...(parsed.data.birthPlace !== undefined ? { birthPlace: parsed.data.birthPlace.trim() || '-' } : {}),
+      ...(parsed.data.birthDate ? { birthDate: parsed.data.birthDate } : {}),
+      ...(parsed.data.address !== undefined
+        ? { address: parsed.data.address.trim() || 'Perumahan Taman Edelweiss RT 11 / RW 12' }
+        : {}),
+      ...(parsed.data.phone !== undefined ? { phone: parsed.data.phone.trim() || '-' } : {}),
+      ...(parsed.data.email !== undefined ? { email: parsed.data.email.trim() } : {}),
+      ...(parsed.data.joinDate ? { joinDate: parsed.data.joinDate } : {}),
+      ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+      ...(parsed.data.positionTitle !== undefined
+        ? { positionTitle: parsed.data.positionTitle.trim() || 'Anggota' }
+        : {}),
+      ...(parsed.data.divisionId !== undefined ? { divisionId: parsed.data.divisionId } : {}),
+      ...(parsed.data.activityScore !== undefined ? { activityScore: parsed.data.activityScore } : {}),
+      ...(parsed.data.bio !== undefined ? { bio: parsed.data.bio } : {}),
+      ...(safePhoto !== undefined ? { photoUrl: safePhoto } : {}),
+      updatedAt: new Date(),
+    };
     const [updated] = await db
       .update(members)
-      .set({
-        ...parsed.data,
-        ...(safePhoto !== undefined ? { photoUrl: safePhoto } : {}),
-        updatedAt: new Date(),
-      })
+      .set(updatePatch)
       .where(and(eq(members.id, id), eq(members.isDeleted, false)))
       .returning();
 
@@ -359,13 +415,15 @@ orgRouter.post('/members/import', requireAuth, requirePermission('members:write'
 
     const inserted = await db.transaction(async (tx) => {
       const results = [];
+      let idx = 0;
       for (const row of parsed.data.rows) {
+        idx += 1;
+        const suffix = `${Date.now().toString().slice(-4)}${String(idx).padStart(2, '0')}`;
+        const valuesToInsert = buildMemberInsertFields(row, suffix);
         const [item] = await tx
           .insert(members)
           .values({
-            ...row,
-            divisionId: row.divisionId ?? null,
-            photoUrl: sanitizeSafeUrl(row.photoUrl),
+            ...valuesToInsert,
             activityScore: row.activityScore ?? 70,
           })
           .onConflictDoNothing({ target: members.memberCode })
@@ -955,31 +1013,68 @@ orgRouter.delete('/activities/:id', requireAuth, requirePermission('activities:w
       return;
     }
 
-    const [deleted] = await db
-      .update(activities)
-      .set({ isDeleted: true, updatedAt: new Date() })
-      .where(and(eq(activities.id, id), eq(activities.isDeleted, false)))
-      .returning();
+    const result = await db.transaction(async (tx) => {
+      const [deleted] = await tx
+        .update(activities)
+        .set({ isDeleted: true, updatedAt: new Date() })
+        .where(and(eq(activities.id, id), eq(activities.isDeleted, false)))
+        .returning();
 
-    if (!deleted) {
+      if (!deleted) return null;
+
+      await tx
+        .update(documentationAlbums)
+        .set({ isDeleted: true })
+        .where(eq(documentationAlbums.activityId, deleted.id));
+
+      const linkedTx = await tx
+        .select()
+        .from(transactions)
+        .where(and(eq(transactions.activityId, deleted.id), eq(transactions.isDeleted, false)));
+
+      for (const t of linkedTx) {
+        await tx
+          .update(transactions)
+          .set({ isDeleted: true, updatedAt: new Date() })
+          .where(eq(transactions.id, t.id));
+
+        await tx.insert(transactionRevisions).values({
+          transactionId: t.id,
+          activityId: deleted.id,
+          actionType: 'delete',
+          previousAmount: Number(t.amount),
+          newAmount: 0,
+          previousDate: t.txDate,
+          newDate: t.txDate,
+          previousStatus: t.status,
+          newStatus: 'ditolak',
+          reason: `Agenda kegiatan "${deleted.title}" dihapus`,
+          changedBy: req.authUser!.id,
+          changedByName: req.authUser!.displayName,
+        });
+      }
+
+      await tx
+        .delete(activityParticipants)
+        .where(eq(activityParticipants.activityId, deleted.id));
+
+      return { deleted, deletedTxCount: linkedTx.length };
+    });
+
+    if (!result) {
       res.status(404).json({ error: 'Kegiatan tidak ditemukan.' });
       return;
     }
-
-    await db
-      .update(documentationAlbums)
-      .set({ isDeleted: true })
-      .where(eq(documentationAlbums.activityId, deleted.id));
 
     await writeAuditLog({
       req,
       action: 'DELETE_ACTIVITY',
       entityType: 'activities',
-      entityId: deleted.id,
-      details: `Menghapus kegiatan "${deleted.title}"`,
+      entityId: result.deleted.id,
+      details: `Menghapus kegiatan "${result.deleted.title}" beserta ${result.deletedTxCount} pencatatan keuangan terkait`,
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, deletedTransactions: result.deletedTxCount });
   } catch (error) {
     console.error('Delete activity error:', error);
     res.status(500).json({ error: 'Gagal menghapus kegiatan.' });
@@ -1046,68 +1141,5 @@ orgRouter.post('/activities/:id/participants', requireAuth, requirePermission('a
   } catch (error) {
     console.error('Add participant error:', error);
     res.status(500).json({ error: 'Gagal mendaftarkan peserta.' });
-  }
-});
-
-orgRouter.patch('/activities/:id/participants/:pid', requireAuth, requirePermission('activities:write'), async (req: AuthRequest, res) => {
-  try {
-    const activityId = Number(req.params['id']);
-    const pid = Number(req.params['pid']);
-    const status = String(req.body?.registrationStatus || '');
-    if (
-      !Number.isInteger(activityId) ||
-      activityId <= 0 ||
-      !Number.isInteger(pid) ||
-      pid <= 0 ||
-      !['terdaftar', 'hadir', 'izin', 'tidak_hadir'].includes(status)
-    ) {
-      res.status(400).json({ error: 'Status kehadiran atau parameter peserta tidak valid.' });
-      return;
-    }
-
-    const [updated] = await db
-      .update(activityParticipants)
-      .set({
-        registrationStatus: status,
-        checkedInAt: status === 'hadir' ? new Date() : null,
-      })
-      .where(and(eq(activityParticipants.id, pid), eq(activityParticipants.activityId, activityId)))
-      .returning();
-
-    if (!updated) {
-      res.status(404).json({ error: 'Peserta tidak ditemukan pada kegiatan ini.' });
-      return;
-    }
-
-    res.json({ participant: updated });
-  } catch (error) {
-    console.error('Update participant attendance error:', error);
-    res.status(500).json({ error: 'Gagal memperbarui kehadiran.' });
-  }
-});
-
-orgRouter.delete('/activities/:id/participants/:pid', requireAuth, requirePermission('activities:write'), async (req, res) => {
-  try {
-    const activityId = Number(req.params['id']);
-    const pid = Number(req.params['pid']);
-    if (!Number.isInteger(activityId) || activityId <= 0 || !Number.isInteger(pid) || pid <= 0) {
-      res.status(400).json({ error: 'Parameter peserta tidak valid.' });
-      return;
-    }
-
-    const [deleted] = await db
-      .delete(activityParticipants)
-      .where(and(eq(activityParticipants.id, pid), eq(activityParticipants.activityId, activityId)))
-      .returning();
-
-    if (!deleted) {
-      res.status(404).json({ error: 'Peserta tidak ditemukan pada kegiatan ini.' });
-      return;
-    }
-
-    res.json({ ok: true });
-  } catch (error) {
-    console.error('Remove participant error:', error);
-    res.status(500).json({ error: 'Gagal menghapus peserta.' });
   }
 });

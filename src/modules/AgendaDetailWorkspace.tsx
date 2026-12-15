@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -17,6 +17,7 @@ import {
   Plus,
   Receipt,
   ShieldCheck,
+  Trash2,
   TrendingDown,
   TrendingUp,
   Upload,
@@ -254,12 +255,25 @@ export function AgendaDetailWorkspace({
   // Add Participant modal
   const [addPartOpen, setAddPartOpen] = useState(false);
   const [addPartMode, setAddPartMode] = useState<'member' | 'guest'>('member');
+  const [memberSearch, setMemberSearch] = useState('');
   const [selectedMemberIds, setSelectedMemberIds] = useState<number[]>([]);
   const [guestName, setGuestName] = useState('');
   const [partRole, setPartRole] = useState<'peserta' | 'panitia'>('peserta');
   const [committeeRole, setCommitteeRole] = useState('');
   const [targetContribInput, setTargetContribInput] = useState('');
   const [savingPart, setSavingPart] = useState(false);
+
+  // Edit / Delete Participant modal
+  const [editParticipant, setEditParticipant] = useState<AgendaFinanceBundle['participants'][number] | null>(null);
+  const [editPartName, setEditPartName] = useState('');
+  const [editPartRole, setEditPartRole] = useState<'peserta' | 'panitia'>('peserta');
+  const [editPartCommittee, setEditPartCommittee] = useState('');
+  const [editPartTarget, setEditPartTarget] = useState('');
+  const [savingEditPart, setSavingEditPart] = useState(false);
+  const [deleteParticipantTarget, setDeleteParticipantTarget] = useState<AgendaFinanceBundle['participants'][number] | null>(null);
+
+  // Synchronous submit lock against accidental double-clicks
+  const submittingRef = useRef(false);
 
   // Record Payment modal
   const [payOpen, setPayOpen] = useState(false);
@@ -290,8 +304,9 @@ export function AgendaDetailWorkspace({
   const [expIdempotencyKey, setExpIdempotencyKey] = useState('');
   const [savingExp, setSavingExp] = useState(false);
 
-  // Correction modal
+  // Correction & Delete Transaction modal
   const [correctTx, setCorrectTx] = useState<TransactionItem | null>(null);
+  const [correctSource, setCorrectSource] = useState('');
   const [correctAmount, setCorrectAmount] = useState('');
   const [correctDate, setCorrectDate] = useState('');
   const [correctMethod, setCorrectMethod] = useState<'Tunai' | 'Transfer Bank' | 'QRIS' | 'E-Wallet'>('Tunai');
@@ -299,6 +314,7 @@ export function AgendaDetailWorkspace({
   const [correctCancel, setCorrectCancel] = useState(false);
   const [correctReason, setCorrectReason] = useState('');
   const [savingCorrect, setSavingCorrect] = useState(false);
+  const [deleteTxTarget, setDeleteTxTarget] = useState<TransactionItem | null>(null);
 
   // Complete Agenda modal
   const [completeOpen, setCompleteOpen] = useState(false);
@@ -323,7 +339,7 @@ export function AgendaDetailWorkspace({
     try {
       const [finRes, memRes] = await Promise.all([
         authFetch(`/api/activities/${activityId}/finance`),
-        authFetch('/api/members?limit=100'),
+        authFetch('/api/members?limit=500'),
       ]);
       const finJson = (await finRes.json()) as AgendaFinanceBundle & { error?: string };
       if (!finRes.ok) throw new Error(finJson.error || 'Gagal memuat detail agenda.');
@@ -367,12 +383,21 @@ export function AgendaDetailWorkspace({
   function openAddParticipantModal() {
     if (!bundle) return;
     setAddPartMode('member');
+    setMemberSearch('');
     setSelectedMemberIds([]);
     setGuestName('');
     setPartRole('peserta');
     setCommitteeRole('');
     setTargetContribInput(String(bundle.activity.contributionPerPerson || 0));
     setAddPartOpen(true);
+  }
+
+  function openEditParticipantModal(p: AgendaFinanceBundle['participants'][number]) {
+    setEditParticipant(p);
+    setEditPartName(p.displayName);
+    setEditPartRole(p.roleInActivity);
+    setEditPartCommittee(p.committeeRole || '');
+    setEditPartTarget(String(p.targetContribution));
   }
 
   function openPaymentModal(participantId?: number) {
@@ -413,16 +438,19 @@ export function AgendaDetailWorkspace({
 
   function openCorrectionModal(tx: TransactionItem, cancelMode = false) {
     setCorrectTx(tx);
+    setCorrectSource(tx.sourceOrTarget);
     setCorrectAmount(String(tx.amount));
     setCorrectDate(tx.txDate);
     setCorrectMethod((tx.paymentMethod as 'Tunai' | 'Transfer Bank' | 'QRIS' | 'E-Wallet') || 'Tunai');
     setCorrectDesc(tx.description);
     setCorrectCancel(cancelMode);
-    setCorrectReason('');
+    setCorrectReason(cancelMode ? '' : 'Perbaikan pencatatan transaksi');
   }
 
   async function handleAddParticipants(e: React.FormEvent) {
     e.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSavingPart(true);
     try {
       const payload =
@@ -453,12 +481,67 @@ export function AgendaDetailWorkspace({
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menambahkan peserta', 'error');
     } finally {
+      submittingRef.current = false;
       setSavingPart(false);
+    }
+  }
+
+  async function handleSaveEditParticipant(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editParticipant || submittingRef.current) return;
+    submittingRef.current = true;
+    setSavingEditPart(true);
+    try {
+      const res = await authFetch(`/api/activities/${activityId}/participants/${editParticipant.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName: editPartName.trim(),
+          roleInActivity: editPartRole,
+          committeeRole: editPartRole === 'panitia' ? editPartCommittee.trim() || null : null,
+          targetContribution: Number(editPartTarget) || 0,
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Gagal menyimpan perubahan peserta.');
+      showToast('Data peserta berhasil diperbarui', 'success');
+      setEditParticipant(null);
+      await loadBundle();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memperbarui peserta', 'error');
+    } finally {
+      submittingRef.current = false;
+      setSavingEditPart(false);
+    }
+  }
+
+  async function handleDeleteParticipant() {
+    if (!deleteParticipantTarget || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      const res = await authFetch(`/api/activities/${activityId}/participants/${deleteParticipantTarget.id}`, {
+        method: 'DELETE',
+      });
+      const json = (await res.json()) as { error?: string; deletedPayments?: number };
+      if (!res.ok) throw new Error(json.error || 'Gagal menghapus peserta.');
+      showToast(
+        json.deletedPayments && json.deletedPayments > 0
+          ? `Peserta & ${json.deletedPayments} pencatatan pembayarannya berhasil dihapus`
+          : 'Peserta berhasil dihapus dari agenda',
+        'success',
+      );
+      setDeleteParticipantTarget(null);
+      await loadBundle();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus peserta', 'error');
+    } finally {
+      submittingRef.current = false;
     }
   }
 
   async function handleSavePayment(e: React.FormEvent) {
     e.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSavingPay(true);
     try {
       const res = await authFetch(`/api/activities/${activityId}/payments`, {
@@ -486,12 +569,15 @@ export function AgendaDetailWorkspace({
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mencatat pembayaran', 'error');
     } finally {
+      submittingRef.current = false;
       setSavingPay(false);
     }
   }
 
   async function handleSaveExpense(e: React.FormEvent) {
     e.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSavingExp(true);
     try {
       const res = await authFetch(`/api/activities/${activityId}/expenses`, {
@@ -527,24 +613,27 @@ export function AgendaDetailWorkspace({
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mencatat pengeluaran', 'error');
     } finally {
+      submittingRef.current = false;
       setSavingExp(false);
     }
   }
 
   async function handleSaveCorrection(e: React.FormEvent) {
     e.preventDefault();
-    if (!correctTx) return;
+    if (!correctTx || submittingRef.current) return;
+    submittingRef.current = true;
     setSavingCorrect(true);
     try {
       const res = await authFetch(`/api/transactions/${correctTx.id}/correct`, {
         method: 'PATCH',
         body: JSON.stringify({
+          sourceOrTarget: correctSource.trim() || undefined,
           amount: Number(correctAmount),
           txDate: correctDate,
           paymentMethod: correctMethod,
           description: correctDesc.trim(),
           cancel: correctCancel,
-          reason: correctReason.trim(),
+          reason: correctReason.trim() || 'Perbaikan pencatatan transaksi',
         }),
       });
       const json = (await res.json()) as { error?: string };
@@ -559,7 +648,27 @@ export function AgendaDetailWorkspace({
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mengoreksi transaksi', 'error');
     } finally {
+      submittingRef.current = false;
       setSavingCorrect(false);
+    }
+  }
+
+  async function handleDeleteTx() {
+    if (!deleteTxTarget || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      const res = await authFetch(`/api/finance/transactions/${deleteTxTarget.id}`, {
+        method: 'DELETE',
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Gagal menghapus pencatatan transaksi.');
+      showToast('Pencatatan transaksi berhasil dihapus & saldo kas diperbarui', 'success');
+      setDeleteTxTarget(null);
+      await loadBundle();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus transaksi', 'error');
+    } finally {
+      submittingRef.current = false;
     }
   }
 
@@ -804,10 +913,14 @@ export function AgendaDetailWorkspace({
   const isCancelled = activity.status === 'dibatalkan';
   const canWriteAgendaFinance =
     can('finance:write') && !isCancelled && (!isCompleted || can('finance:correct'));
+  const canManageParticipants =
+    (can('activities:write') || can('finance:write')) && !isCancelled && (!isCompleted || can('finance:correct'));
 
   // Available DB members not yet added to this agenda
   const existingMemberIds = new Set(participants.map((p) => p.memberId).filter(Boolean));
-  const availableMembers = members.filter((m) => !existingMemberIds.has(m.id));
+  const availableMembers = members
+    .filter((m) => !existingMemberIds.has(m.id))
+    .filter((m) => !memberSearch.trim() || m.fullName.toLowerCase().includes(memberSearch.trim().toLowerCase()));
 
   // Chart scaling for Analitik tab
   const maxTimelineVal = Math.max(
@@ -1384,7 +1497,7 @@ export function AgendaDetailWorkspace({
                             )}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex items-center gap-1">
                               {canWriteAgendaFinance && p.paymentStatus !== 'lunas' && (
                                 <Button
                                   type="button"
@@ -1401,9 +1514,33 @@ export function AgendaDetailWorkspace({
                                   size="sm"
                                   variant="outline"
                                   onClick={() => setHistoryParticipantId(p.id)}
+                                  title="Lihat & kelola riwayat pembayaran"
                                 >
                                   <History className="w-3.5 h-3.5" />
                                   Cicilan ({p.payments.length})
+                                </Button>
+                              )}
+                              {canManageParticipants && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => openEditParticipantModal(p)}
+                                  title="Edit nama atau target patungan peserta"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </Button>
+                              )}
+                              {canManageParticipants && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setDeleteParticipantTarget(p)}
+                                  title="Hapus peserta dari agenda"
+                                  className="text-[#B91C1C] hover:bg-[#FEE2E2]/50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </Button>
                               )}
                             </div>
@@ -1527,7 +1664,19 @@ export function AgendaDetailWorkspace({
                                 variant="outline"
                                 onClick={() => openCorrectionModal(exp, false)}
                               >
-                                Koreksi
+                                Edit
+                              </Button>
+                            )}
+                            {(can('finance:correct') || (exp.status !== 'disetujui' && canWriteAgendaFinance)) && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setDeleteTxTarget(exp)}
+                                title="Hapus pencatatan pengeluaran"
+                                className="text-[#B91C1C] hover:bg-[#FEE2E2]/50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
                               </Button>
                             )}
                           </div>
@@ -1909,9 +2058,21 @@ export function AgendaDetailWorkspace({
 
           {addPartMode === 'member' ? (
             <FormField label={`Pilih Anggota (${selectedMemberIds.length} dipilih)`} required>
+              {members.length > 0 && (
+                <Input
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="Cari nama anggota..."
+                  className="mb-2"
+                />
+              )}
               <div className="max-h-48 overflow-y-auto border border-[#E4E2DC] rounded-md divide-y divide-[#E4E2DC]">
                 {availableMembers.length === 0 ? (
-                  <p className="p-3 text-xs text-[#5C6770]">Seluruh anggota database sudah ditambahkan.</p>
+                  <p className="p-3 text-xs text-[#5C6770]">
+                    {memberSearch.trim()
+                      ? 'Tidak ada nama anggota yang cocok dengan pencarian.'
+                      : 'Seluruh anggota database sudah ditambahkan.'}
+                  </p>
                 ) : (
                   availableMembers.map((m) => {
                     const checked = selectedMemberIds.includes(m.id);
@@ -2157,7 +2318,19 @@ export function AgendaDetailWorkspace({
                           variant="outline"
                           onClick={() => openCorrectionModal(tx, false)}
                         >
-                          Koreksi
+                          Edit
+                        </Button>
+                      )}
+                      {(can('finance:correct') || (tx.status !== 'disetujui' && canWriteAgendaFinance)) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setDeleteTxTarget(tx)}
+                          title="Hapus pencatatan pembayaran ini"
+                          className="text-[#B91C1C] hover:bg-[#FEE2E2]/50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
                         </Button>
                       )}
                     </div>
@@ -2301,6 +2474,16 @@ export function AgendaDetailWorkspace({
       >
         {correctTx && (
           <form onSubmit={handleSaveCorrection} className="space-y-4">
+            <FormField label={correctTx.type === 'pemasukan' ? 'Nama Peserta Pembayar' : 'Nama Keperluan / Barang'} required>
+              <Input
+                required
+                minLength={2}
+                disabled={correctCancel}
+                value={correctSource}
+                onChange={(e) => setCorrectSource(e.target.value)}
+              />
+            </FormField>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <FormField label="Nominal Baru (Rp)" required>
                 <Input
@@ -2358,14 +2541,14 @@ export function AgendaDetailWorkspace({
               <span>Batalkan transaksi ini (status menjadi Ditolak / Dibatalkan)</span>
             </label>
 
-            <FormField label="Alasan Koreksi / Pembatalan (Wajib)" required>
+            <FormField label="Alasan Koreksi / Pembatalan" required>
               <Textarea
                 rows={2}
                 required
-                minLength={5}
+                minLength={2}
                 value={correctReason}
                 onChange={(e) => setCorrectReason(e.target.value)}
-                placeholder="Contoh: Penyesuaian nominal sesuai bukti struk asli atau salah input tanggal"
+                placeholder="Contoh: Penyesuaian nominal atau perbaikan salah ketik nama"
               />
             </FormField>
 
@@ -2490,6 +2673,89 @@ export function AgendaDetailWorkspace({
         onConfirm={handleDeleteMedia}
         title="Hapus Media Dokumentasi"
         message={`Hapus "${deleteMediaTarget?.caption}" dari album dokumentasi agenda ini?`}
+      />
+
+      {/* ==================== MODAL: EDIT DATA PESERTA ==================== */}
+      <Modal
+        open={Boolean(editParticipant)}
+        onClose={() => setEditParticipant(null)}
+        title="Edit Data Peserta Patungan"
+        subtitle={
+          editParticipant?.memberId
+            ? 'Perubahan nama juga akan memperbarui nama anggota terkait & catatan pembayaran.'
+            : 'Perubahan nama otomatis memperbarui seluruh catatan pembayaran peserta ini.'
+        }
+      >
+        {editParticipant && (
+          <form onSubmit={handleSaveEditParticipant} className="space-y-4">
+            <FormField label="Nama Peserta" required>
+              <Input
+                required
+                minLength={2}
+                value={editPartName}
+                onChange={(e) => setEditPartName(e.target.value)}
+              />
+            </FormField>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label="Peran dalam Agenda">
+                <Select
+                  value={editPartRole}
+                  onChange={(e) => setEditPartRole(e.target.value as 'peserta' | 'panitia')}
+                >
+                  <option value="peserta">Peserta</option>
+                  <option value="panitia">Panitia</option>
+                </Select>
+              </FormField>
+              <FormField label="Target Patungan (Rp)" required>
+                <Input
+                  type="number"
+                  min={0}
+                  required
+                  value={editPartTarget}
+                  onChange={(e) => setEditPartTarget(e.target.value)}
+                  className="font-mono"
+                />
+              </FormField>
+            </div>
+            {editPartRole === 'panitia' && (
+              <FormField label="Jabatan Panitia">
+                <Input
+                  value={editPartCommittee}
+                  onChange={(e) => setEditPartCommittee(e.target.value)}
+                  placeholder="Contoh: Sie Konsumsi"
+                />
+              </FormField>
+            )}
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#E4E2DC]">
+              <Button type="button" variant="outline" onClick={() => setEditParticipant(null)}>
+                Batal
+              </Button>
+              <Button type="submit" loading={savingEditPart}>
+                Simpan Perubahan
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteParticipantTarget)}
+        onClose={() => setDeleteParticipantTarget(null)}
+        onConfirm={handleDeleteParticipant}
+        title="Hapus Peserta dari Agenda"
+        message={
+          deleteParticipantTarget && deleteParticipantTarget.payments.length > 0
+            ? `Hapus "${deleteParticipantTarget.displayName}" beserta ${deleteParticipantTarget.payments.length} pencatatan pembayarannya dari agenda ini? Total kas dan patungan akan otomatis dihitung ulang.`
+            : `Hapus "${deleteParticipantTarget?.displayName}" dari daftar peserta agenda ini?`
+        }
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTxTarget)}
+        onClose={() => setDeleteTxTarget(null)}
+        onConfirm={handleDeleteTx}
+        title="Hapus Pencatatan Transaksi"
+        message={`Hapus pencatatan "${deleteTxTarget?.sourceOrTarget}" sebesar ${deleteTxTarget ? formatRupiah(deleteTxTarget.amount) : ''} (${deleteTxTarget?.txCode})? Saldo kas dan status pembayaran peserta akan otomatis diperbarui.`}
       />
     </div>
   );

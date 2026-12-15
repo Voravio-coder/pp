@@ -1,22 +1,28 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { Router } from 'express';
-import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
   activities,
+  activityParticipants,
   announcements,
   auditLogs,
   calendarEvents,
+  documentationAlbums,
+  documentationPhotos,
   governanceTerms,
   inventoryItems,
   inventoryLoans,
+  letters,
   members,
   notificationReads,
   notifications,
   orgSettings,
   passwordResets,
+  sheetsSyncLogs,
+  transactionRevisions,
   transactions,
   uploadedFiles,
   users,
@@ -98,18 +104,32 @@ coreRouter.get('/dashboard', optionalAuth, async (req: AuthRequest, res) => {
     } | null = null;
 
     if (canViewFinance) {
+      const deletedActs = await db
+        .select({ id: activities.id })
+        .from(activities)
+        .where(eq(activities.isDeleted, true));
+      const deletedActIds = deletedActs.map((a) => a.id);
+      const activeTxCondition =
+        deletedActIds.length > 0
+          ? and(
+              eq(transactions.isDeleted, false),
+              or(isNull(transactions.activityId), notInArray(transactions.activityId, deletedActIds)),
+            )
+          : eq(transactions.isDeleted, false);
+
       const [cashAgg] = await db
         .select({
-          totalIncome: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'disetujui' and is_deleted = false then amount else 0 end), 0)::bigint`,
-          totalExpense: sql<number>`coalesce(sum(case when type = 'pengeluaran' and status = 'disetujui' and is_deleted = false then amount else 0 end), 0)::bigint`,
-          pendingCount: sql<number>`count(*) filter (where status = 'menunggu' and is_deleted = false)::int`,
+          totalIncome: sql<number>`coalesce(sum(case when type = 'pemasukan' and status = 'disetujui' then amount else 0 end), 0)::bigint`,
+          totalExpense: sql<number>`coalesce(sum(case when type = 'pengeluaran' and status = 'disetujui' then amount else 0 end), 0)::bigint`,
+          pendingCount: sql<number>`count(*) filter (where status = 'menunggu')::int`,
         })
-        .from(transactions);
+        .from(transactions)
+        .where(activeTxCondition);
 
       const recentTx = await db
         .select()
         .from(transactions)
-        .where(eq(transactions.isDeleted, false))
+        .where(activeTxCondition)
         .orderBy(desc(transactions.txDate), desc(transactions.id))
         .limit(5);
 
@@ -601,6 +621,63 @@ coreRouter.get('/admin/audit-logs', requireAuth, requirePermission('audit:read')
     res.status(500).json({ error: 'Gagal memuat log audit.' });
   }
 });
+
+// Reset transactional & history data while preserving pengurus, divisions, and org settings
+coreRouter.post(
+  '/admin/reset-data',
+  requireAuth,
+  requirePermission('settings:manage'),
+  async (_req: AuthRequest, res) => {
+    try {
+      const summary = await db.transaction(async (tx) => {
+        await tx.delete(transactionRevisions);
+        await tx.delete(transactions);
+        await tx.delete(sheetsSyncLogs);
+        await tx.delete(documentationPhotos);
+        await tx.delete(documentationAlbums);
+        await tx.delete(activityParticipants);
+        await tx.delete(activities);
+        await tx.delete(inventoryLoans);
+        await tx.delete(inventoryItems);
+        await tx.delete(letters);
+        await tx.delete(announcements);
+        await tx.delete(calendarEvents);
+        await tx.delete(notificationReads);
+        await tx.delete(notifications);
+        await tx.delete(auditLogs);
+
+        const [userRefs, govRefs] = await Promise.all([
+          tx.select({ memberId: users.memberId }).from(users),
+          tx.select({ memberId: governanceTerms.memberId }).from(governanceTerms),
+        ]);
+        const keepMemberIds = Array.from(
+          new Set(
+            [...userRefs, ...govRefs]
+              .map((r) => r.memberId)
+              .filter((id): id is number => typeof id === 'number' && id > 0),
+          ),
+        );
+
+        if (keepMemberIds.length > 0) {
+          await tx.delete(members).where(notInArray(members.id, keepMemberIds));
+        } else {
+          await tx.delete(members);
+        }
+
+        const remainingMembers = await tx
+          .select({ id: members.id, fullName: members.fullName, positionTitle: members.positionTitle })
+          .from(members);
+
+        return { preservedMembers: remainingMembers };
+      });
+
+      res.json({ ok: true, ...summary });
+    } catch (error) {
+      console.error('Reset database error:', error);
+      res.status(500).json({ error: 'Gagal mereset database.' });
+    }
+  },
+);
 
 // Organization settings
 coreRouter.get('/settings', optionalAuth, async (_req, res) => {

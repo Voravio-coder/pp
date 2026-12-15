@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq, gte, ilike, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
@@ -79,7 +79,9 @@ operationsRouter.get('/finance/summary', optionalAuth, async (req, res) => {
     ]);
 
     const actMap = new Map(allActRows.map((a) => [a.id, a]));
-    const activeTx = allTxRows.filter((t) => t.status !== 'ditolak');
+    const activeTx = allTxRows.filter(
+      (t) => t.status !== 'ditolak' && (!t.activityId || actMap.has(t.activityId)),
+    );
     const approvedTx = activeTx.filter((t) => t.status === 'disetujui');
     const pendingTx = activeTx.filter((t) => t.status === 'menunggu');
 
@@ -346,7 +348,16 @@ operationsRouter.get('/finance/transactions', optionalAuth, async (req, res) => 
     const endDate = String(req.query['endDate'] || '').trim();
     const activityFilter = String(req.query['activityId'] || '').trim();
 
+    const deletedActs = await db
+      .select({ id: activities.id })
+      .from(activities)
+      .where(eq(activities.isDeleted, true));
+    const deletedActIds = deletedActs.map((a) => a.id);
+
     const conditions = [eq(transactions.isDeleted, false)];
+    if (deletedActIds.length > 0) {
+      conditions.push(or(isNull(transactions.activityId), notInArray(transactions.activityId, deletedActIds))!);
+    }
     if (type && type !== 'semua') conditions.push(eq(transactions.type, type));
     if (status && status !== 'semua') conditions.push(eq(transactions.status, status));
     if (category && category !== 'semua') conditions.push(eq(transactions.category, category));
@@ -638,21 +649,46 @@ operationsRouter.delete('/finance/transactions/:id', requireAuth, requirePermiss
       res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
       return;
     }
-    if (existing[0].status === 'disetujui' && !hasPermission(req.authUser!.role, 'finance:correct')) {
-      res.status(403).json({ error: 'Transaksi yang sudah disetujui hanya dapat dihapus oleh pengurus berwenang.' });
+    if ((existing[0].isLocked || existing[0].status === 'disetujui') && !hasPermission(req.authUser!.role, 'finance:correct')) {
+      res.status(403).json({ error: 'Transaksi yang sudah disetujui atau dikunci hanya dapat dihapus oleh pengurus berwenang.' });
       return;
     }
 
-    await db
-      .update(transactions)
-      .set({ isDeleted: true, updatedAt: new Date() })
-      .where(and(eq(transactions.id, id), eq(transactions.isDeleted, false)));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(transactions)
+        .set({ isDeleted: true, updatedAt: new Date() })
+        .where(and(eq(transactions.id, id), eq(transactions.isDeleted, false)));
+
+      if (existing[0].activityId) {
+        await tx.insert(transactionRevisions).values({
+          transactionId: existing[0].id,
+          activityId: existing[0].activityId,
+          actionType: 'delete',
+          previousAmount: Number(existing[0].amount),
+          newAmount: 0,
+          previousDate: existing[0].txDate,
+          newDate: existing[0].txDate,
+          previousStatus: existing[0].status,
+          newStatus: 'ditolak',
+          reason: 'Penghapusan pencatatan transaksi',
+          changedBy: req.authUser!.id,
+          changedByName: req.authUser!.displayName,
+        });
+
+        await tx
+          .update(activities)
+          .set({ sheetsSyncStatus: 'belum_disinkronkan', updatedAt: new Date() })
+          .where(eq(activities.id, existing[0].activityId));
+      }
+    });
+
     await writeAuditLog({
       req,
       action: 'DELETE_TRANSACTION',
       entityType: 'transactions',
       entityId: id,
-      details: `Menghapus transaksi ${existing[0].txCode}`,
+      details: `Menghapus transaksi ${existing[0].txCode} (${existing[0].sourceOrTarget} Rp${existing[0].amount})`,
     });
     res.json({ ok: true });
   } catch (error) {

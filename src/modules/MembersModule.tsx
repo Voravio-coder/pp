@@ -69,13 +69,13 @@ const EMPTY_FORM = {
   fullName: '',
   gender: 'L' as 'L' | 'P',
   birthPlace: '',
-  birthDate: '2002-01-01',
+  birthDate: '',
   address: '',
   phone: '',
   email: '',
   joinDate: getJakartaToday(),
   status: 'aktif' as 'aktif' | 'cuti' | 'alumni' | 'nonaktif',
-  positionTitle: 'Anggota Aktif',
+  positionTitle: 'Anggota',
   divisionId: '',
   photoUrl: '',
   activityScore: '75',
@@ -196,13 +196,13 @@ export function MembersModule() {
       fullName: m.fullName,
       gender: m.gender,
       birthPlace: m.birthPlace === '-' ? '' : m.birthPlace,
-      birthDate: m.birthDate === '-' ? '2002-01-01' : m.birthDate,
+      birthDate: m.birthDate === '-' ? '' : m.birthDate,
       address: m.address.startsWith('Terlindungi') ? '' : m.address,
-      phone: m.phone === 'Terlindungi' ? '' : m.phone,
+      phone: m.phone === 'Terlindungi' || m.phone === '-' ? '' : m.phone,
       email: m.email === 'Terlindungi' ? '' : m.email,
       joinDate: m.joinDate,
       status: m.status,
-      positionTitle: m.positionTitle,
+      positionTitle: m.positionTitle || 'Anggota',
       divisionId: m.divisionId ? String(m.divisionId) : '',
       photoUrl: m.photoUrl || '',
       activityScore: String(m.activityScore),
@@ -289,25 +289,43 @@ export function MembersModule() {
         .map((l) => l.trim())
         .filter(Boolean);
       if (lines.length === 0) {
-        showToast('Masukkan minimal satu baris data CSV', 'error');
+        showToast('Masukkan minimal satu nama anggota.', 'error');
         return;
       }
 
-      const rows = lines.map((line) => {
+      const today = getJakartaToday();
+      const rows = lines.map((line, index) => {
+        if (!line.includes(',')) {
+          const code = `KR-${today.slice(0, 4)}-${String(total + index + 1).padStart(3, '0')}`;
+          return {
+            memberCode: code,
+            fullName: line,
+            gender: 'L' as const,
+            joinDate: today,
+            status: 'aktif' as const,
+            positionTitle: 'Anggota',
+          };
+        }
+
         const [memberCode, fullName, gender, birthPlace, birthDate, address, phone, email, positionTitle] =
           line.split(',').map((c) => c.trim());
+        const resolvedName = fullName || memberCode;
+        const resolvedCode =
+          fullName && memberCode
+            ? memberCode
+            : `KR-${today.slice(0, 4)}-${String(total + index + 1).padStart(3, '0')}`;
         return {
-          memberCode,
-          fullName,
+          memberCode: resolvedCode,
+          fullName: resolvedName,
           gender: (gender === 'P' ? 'P' : 'L') as 'L' | 'P',
-          birthPlace: birthPlace || 'Bekasi',
-          birthDate: birthDate || '2003-01-01',
+          birthPlace: birthPlace || '-',
+          birthDate: birthDate || '2005-01-01',
           address: address || 'Perumahan Taman Edelweiss RT 11 / RW 12',
-          phone: phone || '081200000000',
-          email: email || `${memberCode.toLowerCase()}@kumpulanremaja1112.or.id`,
-          joinDate: getJakartaToday(),
+          phone: phone || '-',
+          email: email || '',
+          joinDate: today,
           status: 'aktif' as const,
-          positionTitle: positionTitle || 'Anggota Aktif',
+          positionTitle: positionTitle || 'Anggota',
         };
       });
 
@@ -318,12 +336,12 @@ export function MembersModule() {
       const json = (await res.json()) as { importedCount?: number; error?: string };
       if (!res.ok) throw new Error(json.error || 'Gagal mengimpor data.');
 
-      showToast(`${json.importedCount ?? 0} anggota berhasil diimpor`, 'success');
+      showToast(`${json.importedCount ?? 0} anggota berhasil ditambahkan`, 'success');
       setImportOpen(false);
       setImportText('');
       await loadMembers();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Format impor tidak valid', 'error');
+      showToast(err instanceof Error ? err.message : 'Format data tidak valid', 'error');
     }
   }
 
@@ -426,7 +444,7 @@ export function MembersModule() {
             <>
               <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
                 <Upload className="w-3.5 h-3.5" />
-                Impor
+                Tambah Banyak Nama
               </Button>
               <Button type="button" variant="primary" size="sm" onClick={openCreate}>
                 <Plus className="w-3.5 h-3.5" />
@@ -492,8 +510,8 @@ export function MembersModule() {
                       <p className="text-xs text-[#5C6770]">{m.divisionName || 'Umum'}</p>
                     </td>
                     <td className="py-3 px-4 text-xs text-[#5C6770]">
-                      <p className="font-mono">{m.phone}</p>
-                      <p className="truncate max-w-[180px]">{m.email}</p>
+                      <p className="font-mono">{m.phone || '-'}</p>
+                      {m.email ? <p className="truncate max-w-[180px]">{m.email}</p> : null}
                     </td>
                     <td className="py-3 px-4 font-mono tabular-nums text-xs text-[#5C6770]">
                       {formatDateId(m.joinDate)}
@@ -610,25 +628,35 @@ export function MembersModule() {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         title={editingMember ? `Edit Data: ${editingMember.fullName}` : 'Tambah Anggota Kumpulan Remaja'}
+        subtitle="Untuk anggota biasa cukup isi Nama Lengkap — data lainnya boleh dikosongkan dan dilengkapi nanti."
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Nomor Identitas Anggota" required>
-              <Input
-                required
-                value={form.memberCode}
-                onChange={(e) => setForm({ ...form, memberCode: e.target.value })}
-                className="font-mono"
-              />
-            </FormField>
             <FormField label="Nama Lengkap" required>
               <Input
                 required
+                minLength={2}
                 value={form.fullName}
                 onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                placeholder="Contoh: Dimas Pratama"
               />
             </FormField>
-            <FormField label="Jenis Kelamin" required>
+            <FormField label="Posisi / Status Peran">
+              <Input
+                value={form.positionTitle}
+                onChange={(e) => setForm({ ...form, positionTitle: e.target.value })}
+                placeholder="Anggota (default untuk anggota biasa)"
+              />
+            </FormField>
+            <FormField label="Nomor Identitas Anggota">
+              <Input
+                value={form.memberCode}
+                onChange={(e) => setForm({ ...form, memberCode: e.target.value })}
+                className="font-mono"
+                placeholder="Otomatis jika dikosongkan"
+              />
+            </FormField>
+            <FormField label="Jenis Kelamin">
               <Select
                 value={form.gender}
                 onChange={(e) => setForm({ ...form, gender: e.target.value as 'L' | 'P' })}
@@ -637,7 +665,7 @@ export function MembersModule() {
                 <option value="P">Perempuan</option>
               </Select>
             </FormField>
-            <FormField label="Status Keanggotaan" required>
+            <FormField label="Status Keanggotaan">
               <Select
                 value={form.status}
                 onChange={(e) =>
@@ -650,49 +678,12 @@ export function MembersModule() {
                 <option value="nonaktif">Nonaktif</option>
               </Select>
             </FormField>
-            <FormField label="Tempat Lahir" required>
-              <Input
-                required
-                value={form.birthPlace}
-                onChange={(e) => setForm({ ...form, birthPlace: e.target.value })}
-              />
-            </FormField>
-            <FormField label="Tanggal Lahir" required>
-              <Input
-                type="date"
-                required
-                value={form.birthDate}
-                onChange={(e) => setForm({ ...form, birthDate: e.target.value })}
-              />
-            </FormField>
-            <FormField label="Nomor Telepon" required>
-              <Input
-                required
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-              />
-            </FormField>
-            <FormField label="Email" required>
-              <Input
-                type="email"
-                required
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-              />
-            </FormField>
-            <FormField label="Jabatan / Posisi Organisasi" required>
-              <Input
-                required
-                value={form.positionTitle}
-                onChange={(e) => setForm({ ...form, positionTitle: e.target.value })}
-              />
-            </FormField>
-            <FormField label="Bidang / Divisi">
+            <FormField label="Bidang / Divisi (Opsional)">
               <Select
                 value={form.divisionId}
                 onChange={(e) => setForm({ ...form, divisionId: e.target.value })}
               >
-                <option value="">Tidak Terikat Bidang</option>
+                <option value="">Anggota Umum / Tidak Terikat Bidang</option>
                 {divisions.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
@@ -700,10 +691,37 @@ export function MembersModule() {
                 ))}
               </Select>
             </FormField>
-            <FormField label="Tanggal Bergabung" required>
+            <FormField label="Nomor Telepon / WA (Opsional)">
+              <Input
+                value={form.phone}
+                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                placeholder="Opsional"
+              />
+            </FormField>
+            <FormField label="Email (Opsional)">
+              <Input
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                placeholder="Opsional"
+              />
+            </FormField>
+            <FormField label="Tempat Lahir (Opsional)">
+              <Input
+                value={form.birthPlace}
+                onChange={(e) => setForm({ ...form, birthPlace: e.target.value })}
+              />
+            </FormField>
+            <FormField label="Tanggal Lahir (Opsional)">
               <Input
                 type="date"
-                required
+                value={form.birthDate}
+                onChange={(e) => setForm({ ...form, birthDate: e.target.value })}
+              />
+            </FormField>
+            <FormField label="Tanggal Bergabung">
+              <Input
+                type="date"
                 value={form.joinDate}
                 onChange={(e) => setForm({ ...form, joinDate: e.target.value })}
               />
@@ -719,11 +737,11 @@ export function MembersModule() {
             </FormField>
           </div>
 
-          <FormField label="Alamat Lengkap" required>
+          <FormField label="Alamat Lengkap (Opsional)">
             <Input
-              required
               value={form.address}
               onChange={(e) => setForm({ ...form, address: e.target.value })}
+              placeholder="Contoh: Blok C2 No. 14 Taman Edelweiss"
             />
           </FormField>
 
@@ -873,27 +891,27 @@ export function MembersModule() {
         )}
       </Modal>
 
-      {/* Bulk CSV Import Modal */}
+      {/* Bulk Quick-Add / CSV Import Modal */}
       <Modal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Impor Data Anggota (CSV)"
-        subtitle="Format per baris: Kode, Nama, L/P, TempatLahir, YYYY-MM-DD, Alamat, Telepon, Email, Jabatan"
+        title="Tambah Banyak Anggota Sekaligus"
+        subtitle="Cukup ketik atau tempel satu nama anggota biasa per baris (atau format CSV lengkap jika ada)."
       >
         <div className="space-y-4">
           <Textarea
-            rows={6}
+            rows={7}
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
-            placeholder="KR-2026-015, Budi Santoso, L, Bekasi, 2003-04-12, Perumahan Taman Edelweiss RT 11 RW 12, 08123456789, budi@email.com, Anggota Aktif"
-            className="font-mono text-xs"
+            placeholder={'Andi Wijaya\nSiti Rahmawati\nBagas Pratama\nNadia Putri'}
+            className="text-sm"
           />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setImportOpen(false)}>
               Batal
             </Button>
             <Button type="button" onClick={handleBulkImport}>
-              Proses Impor
+              Simpan Semua Anggota
             </Button>
           </div>
         </div>

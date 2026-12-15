@@ -141,7 +141,7 @@ export async function buildAgendaFinanceBundle(activityId: number) {
     const target = p.targetContribution > 0 ? Number(p.targetContribution) : Number(activity.contributionPerPerson);
 
     let paymentStatus: PaymentStatus = 'belum_bayar';
-    if (p.registrationStatus === 'dibatalkan' || (confirmedPaid === 0 && pendingPaid === 0 && rejectedCount > 0)) {
+    if (p.registrationStatus === 'dibatalkan') {
       paymentStatus = 'dibatalkan';
     } else if (target > 0 ? confirmedPaid >= target : confirmedPaid > 0) {
       paymentStatus = 'lunas';
@@ -403,10 +403,20 @@ agendaFinanceRouter.post(
 
       const createdRows = await db.transaction(async (tx) => {
         const existing = await tx
-          .select({ memberId: activityParticipants.memberId })
+          .select({
+            memberId: activityParticipants.memberId,
+            guestName: activityParticipants.guestName,
+            memberName: members.fullName,
+          })
           .from(activityParticipants)
+          .leftJoin(members, eq(activityParticipants.memberId, members.id))
           .where(eq(activityParticipants.activityId, activityId));
         const existingMemberIds = new Set(existing.map((e) => e.memberId).filter(Boolean));
+        const existingNamesLower = new Set(
+          existing
+            .map((e) => (e.memberName || e.guestName || '').trim().toLowerCase())
+            .filter(Boolean),
+        );
 
         const results = [];
         if (parsed.data.memberIds && parsed.data.memberIds.length > 0) {
@@ -427,12 +437,16 @@ agendaFinanceRouter.post(
             results.push(row);
           }
         } else if (parsed.data.guestName) {
+          const cleanGuestName = parsed.data.guestName.trim();
+          if (existingNamesLower.has(cleanGuestName.toLowerCase())) {
+            throw new Error('DUPLICATE_GUEST_NAME');
+          }
           const [row] = await tx
             .insert(activityParticipants)
             .values({
               activityId,
               memberId: null,
-              guestName: parsed.data.guestName,
+              guestName: cleanGuestName,
               roleInActivity: parsed.data.roleInActivity,
               committeeRole: parsed.data.roleInActivity === 'panitia' ? parsed.data.committeeRole || null : null,
               targetContribution: defaultTarget,
@@ -461,13 +475,275 @@ agendaFinanceRouter.post(
 
       res.status(201).json({ participants: createdRows });
     } catch (error) {
+      if (error instanceof Error && error.message === 'DUPLICATE_GUEST_NAME') {
+        res.status(400).json({ error: 'Peserta dengan nama tersebut sudah terdaftar di agenda ini.' });
+        return;
+      }
       console.error('Add agenda participants error:', error);
       res.status(500).json({ error: 'Gagal menambahkan peserta agenda.' });
     }
   },
 );
 
-// Update participant target contribution or cancel status
+// Update participant full info (name, role, committeeRole, targetContribution, attendance status, notes)
+const editParticipantSchema = z.object({
+  displayName: z.string().trim().min(2, 'Nama peserta minimal 2 karakter').max(120).optional(),
+  roleInActivity: z.enum(['peserta', 'panitia']).optional(),
+  committeeRole: z.string().trim().max(100).nullable().optional(),
+  targetContribution: z.number().int().min(0).max(1_000_000_000).optional(),
+  registrationStatus: z.enum(['terdaftar', 'hadir', 'izin', 'tidak_hadir', 'dibatalkan']).optional(),
+  notes: z.string().trim().max(300).nullable().optional(),
+});
+
+agendaFinanceRouter.patch(
+  '/activities/:id/participants/:pid',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const canManage =
+        hasPermission(req.authUser!.role, 'activities:write') ||
+        hasPermission(req.authUser!.role, 'finance:write');
+      if (!canManage) {
+        res.status(403).json({ error: 'Anda tidak memiliki izin mengubah data peserta agenda.' });
+        return;
+      }
+
+      const activityId = Number(req.params['id']);
+      const pid = Number(req.params['pid']);
+      const parsed = editParticipantSchema.safeParse(req.body);
+      if (!parsed.success || !Number.isInteger(activityId) || activityId <= 0 || !Number.isInteger(pid) || pid <= 0) {
+        res.status(400).json({ error: parsed.success ? 'ID peserta tidak valid.' : (parsed.error.issues[0]?.message ?? 'Data peserta tidak valid.') });
+        return;
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const allParticipants = await tx
+          .select({
+            id: activityParticipants.id,
+            memberId: activityParticipants.memberId,
+            guestName: activityParticipants.guestName,
+            memberName: members.fullName,
+            roleInActivity: activityParticipants.roleInActivity,
+          })
+          .from(activityParticipants)
+          .leftJoin(members, eq(activityParticipants.memberId, members.id))
+          .where(eq(activityParticipants.activityId, activityId));
+
+        const targetRow = allParticipants.find((p) => p.id === pid);
+        if (!targetRow) throw new Error('PARTICIPANT_NOT_FOUND');
+
+        const cleanName = parsed.data.displayName?.trim();
+        if (cleanName) {
+          const duplicateOther = allParticipants.some(
+            (p) =>
+              p.id !== pid &&
+              (p.memberName || p.guestName || '').trim().toLowerCase() === cleanName.toLowerCase(),
+          );
+          if (duplicateOther) {
+            throw new Error('DUPLICATE_PARTICIPANT_NAME');
+          }
+
+          if (targetRow.memberId) {
+            await tx
+              .update(members)
+              .set({ fullName: cleanName, updatedAt: new Date() })
+              .where(eq(members.id, targetRow.memberId));
+          }
+
+          await tx
+            .update(transactions)
+            .set({ sourceOrTarget: cleanName, updatedAt: new Date() })
+            .where(
+              and(
+                eq(transactions.activityId, activityId),
+                eq(transactions.participantId, pid),
+                eq(transactions.type, 'pemasukan'),
+                eq(transactions.isDeleted, false),
+              ),
+            );
+        }
+
+        const nextRole = parsed.data.roleInActivity ?? targetRow.roleInActivity;
+        const [row] = await tx
+          .update(activityParticipants)
+          .set({
+            ...(cleanName && !targetRow.memberId ? { guestName: cleanName } : {}),
+            ...(parsed.data.roleInActivity !== undefined ? { roleInActivity: parsed.data.roleInActivity } : {}),
+            ...(parsed.data.committeeRole !== undefined
+              ? { committeeRole: nextRole === 'panitia' ? parsed.data.committeeRole || null : null }
+              : parsed.data.roleInActivity === 'peserta'
+                ? { committeeRole: null }
+                : {}),
+            ...(parsed.data.targetContribution !== undefined
+              ? { targetContribution: parsed.data.targetContribution }
+              : {}),
+            ...(parsed.data.registrationStatus !== undefined
+              ? {
+                  registrationStatus: parsed.data.registrationStatus,
+                  ...(parsed.data.registrationStatus === 'hadir' ? { checkedInAt: new Date() } : {}),
+                }
+              : {}),
+            ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {}),
+          })
+          .where(and(eq(activityParticipants.id, pid), eq(activityParticipants.activityId, activityId)))
+          .returning();
+
+        return row;
+      });
+
+      await writeAuditLog({
+        req,
+        action: 'UPDATE_AGENDA_PARTICIPANT',
+        entityType: 'activity_participants',
+        entityId: pid,
+        details: `Memperbarui data peserta #${pid} pada agenda #${activityId}`,
+      });
+
+      res.json({ participant: updated });
+    } catch (error) {
+      if (error instanceof Error) {
+        if (error.message === 'PARTICIPANT_NOT_FOUND') {
+          res.status(404).json({ error: 'Peserta tidak ditemukan.' });
+          return;
+        }
+        if (error.message === 'DUPLICATE_PARTICIPANT_NAME') {
+          res.status(400).json({ error: 'Nama peserta tersebut sudah ada di daftar agenda ini.' });
+          return;
+        }
+      }
+      console.error('Update agenda participant error:', error);
+      res.status(500).json({ error: 'Gagal memperbarui data peserta.' });
+    }
+  },
+);
+
+// Remove participant from agenda and soft-delete any attached income transactions
+agendaFinanceRouter.delete(
+  '/activities/:id/participants/:pid',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const canManage =
+        hasPermission(req.authUser!.role, 'activities:write') ||
+        hasPermission(req.authUser!.role, 'finance:write');
+      if (!canManage) {
+        res.status(403).json({ error: 'Anda tidak memiliki izin menghapus peserta agenda.' });
+        return;
+      }
+
+      const activityId = Number(req.params['id']);
+      const pid = Number(req.params['pid']);
+      if (!Number.isInteger(activityId) || activityId <= 0 || !Number.isInteger(pid) || pid <= 0) {
+        res.status(400).json({ error: 'ID peserta atau agenda tidak valid.' });
+        return;
+      }
+
+      const deletedInfo = await db.transaction(async (tx) => {
+        const actRows = await tx
+          .select()
+          .from(activities)
+          .where(and(eq(activities.id, activityId), eq(activities.isDeleted, false)))
+          .limit(1);
+        const act = actRows[0];
+        if (!act) throw new Error('AGENDA_NOT_FOUND');
+        if (act.status === 'selesai' && !hasPermission(req.authUser!.role, 'finance:correct')) {
+          throw new Error('AGENDA_LOCKED');
+        }
+
+        const partRows = await tx
+          .select({
+            id: activityParticipants.id,
+            guestName: activityParticipants.guestName,
+            memberName: members.fullName,
+          })
+          .from(activityParticipants)
+          .leftJoin(members, eq(activityParticipants.memberId, members.id))
+          .where(and(eq(activityParticipants.id, pid), eq(activityParticipants.activityId, activityId)))
+          .limit(1);
+        const participant = partRows[0];
+        if (!participant) throw new Error('PARTICIPANT_NOT_FOUND');
+
+        const attachedTx = await tx
+          .select()
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.activityId, activityId),
+              eq(transactions.participantId, pid),
+              eq(transactions.isDeleted, false),
+            ),
+          );
+
+        for (const t of attachedTx) {
+          await tx
+            .update(transactions)
+            .set({ isDeleted: true, updatedAt: new Date() })
+            .where(eq(transactions.id, t.id));
+
+          await tx.insert(transactionRevisions).values({
+            transactionId: t.id,
+            activityId,
+            actionType: 'delete',
+            previousAmount: Number(t.amount),
+            newAmount: 0,
+            previousDate: t.txDate,
+            newDate: t.txDate,
+            previousStatus: t.status,
+            newStatus: 'ditolak',
+            reason: `Peserta "${participant.memberName || participant.guestName || 'Peserta'}" dihapus dari agenda`,
+            changedBy: req.authUser!.id,
+            changedByName: req.authUser!.displayName,
+          });
+        }
+
+        await tx
+          .delete(activityParticipants)
+          .where(and(eq(activityParticipants.id, pid), eq(activityParticipants.activityId, activityId)));
+
+        if (attachedTx.length > 0) {
+          await tx
+            .update(activities)
+            .set({ sheetsSyncStatus: 'belum_disinkronkan', updatedAt: new Date() })
+            .where(eq(activities.id, activityId));
+        }
+
+        return {
+          name: participant.memberName || participant.guestName || `#${pid}`,
+          deletedPayments: attachedTx.length,
+        };
+      });
+
+      await writeAuditLog({
+        req,
+        action: 'DELETE_AGENDA_PARTICIPANT',
+        entityType: 'activity_participants',
+        entityId: pid,
+        details: `Menghapus peserta "${deletedInfo.name}" dari agenda #${activityId} (${deletedInfo.deletedPayments} pencatatan pembayaran ikut dihapus)`,
+      });
+
+      res.json({ ok: true, deletedPayments: deletedInfo.deletedPayments });
+    } catch (error) {
+      if (error instanceof Error) {
+        if (error.message === 'AGENDA_NOT_FOUND') {
+          res.status(404).json({ error: 'Agenda tidak ditemukan.' });
+          return;
+        }
+        if (error.message === 'AGENDA_LOCKED') {
+          res.status(403).json({ error: 'Agenda sudah selesai. Hanya peran berwenang yang dapat menghapus peserta.' });
+          return;
+        }
+        if (error.message === 'PARTICIPANT_NOT_FOUND') {
+          res.status(404).json({ error: 'Peserta tidak ditemukan.' });
+          return;
+        }
+      }
+      console.error('Delete agenda participant error:', error);
+      res.status(500).json({ error: 'Gagal menghapus peserta agenda.' });
+    }
+  },
+);
+
+// Update participant target contribution or cancel status (legacy compatibility)
 const updateParticipantSchema = z.object({
   targetContribution: z.number().int().min(0).max(1_000_000_000).optional(),
   registrationStatus: z.enum(['terdaftar', 'hadir', 'izin', 'tidak_hadir', 'dibatalkan']).optional(),
@@ -902,7 +1178,7 @@ const correctTxSchema = z.object({
   description: z.string().trim().min(3).max(500).optional(),
   receiptUrl: z.string().trim().max(500).nullable().optional(),
   cancel: z.boolean().optional(),
-  reason: z.string().trim().min(5, 'Alasan koreksi minimal 5 karakter').max(300),
+  reason: z.string().trim().min(2, 'Alasan koreksi minimal 2 karakter').max(300).optional().default('Perbaikan pencatatan transaksi'),
 });
 
 agendaFinanceRouter.patch(
