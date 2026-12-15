@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
@@ -128,11 +129,20 @@ export function securityHeadersMiddleware(_req: Request, res: Response, next: Ne
   next();
 }
 
-// Confined secure upload directory
-export const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+// Confined secure upload directory (falls back to OS temp dir on read-only serverless hosts)
+const defaultUploadDir = path.resolve(process.cwd(), 'uploads');
+let resolvedUploadDir = process.env['VERCEL'] ? path.join(os.tmpdir(), 'uploads') : defaultUploadDir;
+try {
+  if (!fs.existsSync(resolvedUploadDir)) {
+    fs.mkdirSync(resolvedUploadDir, { recursive: true });
+  }
+} catch {
+  resolvedUploadDir = path.join(os.tmpdir(), 'uploads');
+  if (!fs.existsSync(resolvedUploadDir)) {
+    fs.mkdirSync(resolvedUploadDir, { recursive: true });
+  }
 }
+export const UPLOAD_DIR = resolvedUploadDir;
 
 const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',

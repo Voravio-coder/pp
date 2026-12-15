@@ -53,11 +53,11 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     } catch {
       if (!response.ok) {
         return {
-          error: `Server API tidak merespons JSON (HTTP ${response.status}). Pastikan server backend Node.js sedang berjalan.`,
+          error: `Endpoint ${input} tidak merespons JSON (HTTP ${response.status}). Pastikan server backend berjalan.`,
         };
       }
       throw new Error(
-        `Respons server bukan JSON yang valid (HTTP ${response.status}). Pastikan server backend Node.js sedang berjalan.`,
+        `Respons ${input} bukan JSON yang valid (HTTP ${response.status}). Pastikan server backend berjalan.`,
       );
     }
   };
