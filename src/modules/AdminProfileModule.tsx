@@ -16,7 +16,7 @@ import {
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { formatDateTimeId } from '../lib/export';
-import { authFetch, isGoogleOAuthConfigured } from '../lib/api';
+import { authFetch } from '../lib/api';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, USER_ROLES, type UserRole } from '../shared/rbac';
 
 interface UserAccountRow {
@@ -330,11 +330,10 @@ export function AuditLogsModule() {
 }
 
 export function OrgSettingsModule() {
-  const { user, can, loginLocal, loginGoogle, logout, refreshSession } = useAuth();
+  const { user, can, loginLocal, logout, refreshSession } = useAuth();
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [googleLoggingIn, setGoogleLoggingIn] = useState(false);
 
   const [authTab, setAuthTab] = useState<'login' | 'reset'>('login');
   const [loginEmail, setLoginEmail] = useState('');
@@ -426,18 +425,6 @@ export function OrgSettingsModule() {
   async function handleOfficerLogout() {
     await logout();
     showToast('Sesi pengurus ditutup. Kembali ke mode pengunjung.', 'info');
-  }
-
-  async function handleGoogleAdminLogin() {
-    setGoogleLoggingIn(true);
-    try {
-      await loginGoogle();
-      showToast('Berhasil masuk dengan akun Google', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google', 'error');
-    } finally {
-      setGoogleLoggingIn(false);
-    }
   }
 
   async function handleSave(e: React.FormEvent) {
@@ -540,16 +527,6 @@ export function OrgSettingsModule() {
                   Pendaftaran akun baru tidak dibuka untuk umum. Hubungi Super Admin bila memerlukan akses atau kode reset.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
-                  {isGoogleOAuthConfigured && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      loading={googleLoggingIn}
-                      onClick={handleGoogleAdminLogin}
-                    >
-                      Masuk Google Admin
-                    </Button>
-                  )}
                   <Button type="submit" loading={loggingIn}>
                     <LogIn className="w-4 h-4" />
                     Masuk Pengurus

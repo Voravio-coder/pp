@@ -5,7 +5,6 @@ import {
   connectGoogleSheetsAccess,
   getGoogleAccessToken,
   setMemorySessionToken,
-  signInWithGoogleOAuth,
 } from '../lib/api';
 import type { Permission, UserRole } from '../shared/rbac';
 
@@ -63,7 +62,6 @@ interface AuthContextValue {
   connectGoogleWorkspace: () => Promise<string>;
   markSheetsDisconnected: () => void;
   markWorkspaceDisconnected: () => void;
-  loginGoogle: () => Promise<void>;
   loginLocal: (email: string, password: string) => Promise<void>;
   registerLocal: (displayName: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -108,7 +106,6 @@ const AuthContext = createContext<AuthContextValue>({
   connectGoogleWorkspace: async () => '',
   markSheetsDisconnected: () => {},
   markWorkspaceDisconnected: () => {},
-  loginGoogle: async () => {},
   loginLocal: async () => {},
   registerLocal: async () => {},
   logout: async () => {},
@@ -125,7 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loadPublicConfig = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/public-config');
+      const res = await authFetch('/api/auth/public-config');
       if (res.ok) {
         const data = (await res.json()) as OrgSettingsData;
         setOrgConfig(data);
@@ -167,10 +164,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       try {
         await loadPublicConfig();
-        const res = await fetch('/api/auth/me', {
-          headers: { 'X-Requested-With': 'KumpulanRemaja' },
-          credentials: 'include',
-        });
+        const res = await authFetch('/api/auth/me');
         if (!active) return;
         if (res.ok) {
           const data = (await res.json()) as {
@@ -216,39 +210,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSheetsConnected(false);
   }, []);
 
-  const loginGoogle = useCallback(async () => {
-    setMemorySessionToken(null);
-    const accessToken = await signInWithGoogleOAuth();
-    setSheetsConnected(Boolean(getGoogleAccessToken()));
-    const res = await fetch('/api/auth/google-sync', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'X-Requested-With': 'KumpulanRemaja',
-      },
-      credentials: 'include',
-    });
-    const data = (await res.json()) as { token?: string; error?: string };
-    if (!res.ok) {
-      clearGoogleAccessToken();
-      setSheetsConnected(false);
-      throw new Error(data.error || 'Gagal masuk dengan Google.');
-    }
-    if (data.token) {
-      setMemorySessionToken(data.token);
-    }
-    await refreshSession();
-  }, [refreshSession]);
-
   const loginLocal = useCallback(
     async (email: string, password: string) => {
-      const res = await fetch('/api/auth/login', {
+      const res = await authFetch('/api/auth/login', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'KumpulanRemaja',
-        },
-        credentials: 'include',
         body: JSON.stringify({ email, password }),
       });
       const data = (await res.json()) as { token?: string; error?: string };
@@ -263,13 +228,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const registerLocal = useCallback(
     async (displayName: string, email: string, password: string) => {
-      const res = await fetch('/api/auth/register', {
+      const res = await authFetch('/api/auth/register', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'KumpulanRemaja',
-        },
-        credentials: 'include',
         body: JSON.stringify({ displayName, email, password }),
       });
       const data = (await res.json()) as { token?: string; error?: string };
@@ -286,10 +246,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setMemorySessionToken(null);
     clearGoogleAccessToken();
     setSheetsConnected(false);
-    await fetch('/api/auth/logout', {
+    await authFetch('/api/auth/logout', {
       method: 'POST',
-      headers: { 'X-Requested-With': 'KumpulanRemaja' },
-      credentials: 'include',
     });
     setUser(null);
     setPermissions(new Set());
@@ -317,7 +275,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         connectGoogleWorkspace: connectGoogleSheets,
         markSheetsDisconnected,
         markWorkspaceDisconnected: markSheetsDisconnected,
-        loginGoogle,
         loginLocal,
         registerLocal,
         logout,

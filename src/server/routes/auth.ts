@@ -9,7 +9,6 @@ import {
   type AuthRequest,
   OWNER_ADMIN_EMAIL,
   requireAuth,
-  syncGoogleUser,
   writeAuditLog,
 } from '../auth-middleware.ts';
 import { ensureInitialOrgData } from '../seed.ts';
@@ -49,75 +48,6 @@ authRouter.get('/public-config', async (_req, res) => {
   } catch (error) {
     console.error('Failed to load public org config:', error);
     res.status(500).json({ error: 'Gagal memuat konfigurasi organisasi.' });
-  }
-});
-
-authRouter.post('/google-sync', authLimiter, async (req, res) => {
-  try {
-    await ensureInitialOrgData();
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Token Google/Firebase tidak ditemukan.' });
-      return;
-    }
-
-    const accessToken = authHeader.slice('Bearer '.length).trim();
-    const googleRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!googleRes.ok) {
-      res.status(401).json({ error: 'Token Google tidak valid atau kedaluwarsa.' });
-      return;
-    }
-
-    const googleUser = (await googleRes.json()) as {
-      sub?: string;
-      email?: string;
-      email_verified?: boolean;
-      name?: string;
-      picture?: string;
-    };
-
-    if (!googleUser.sub || !googleUser.email || googleUser.email_verified === false) {
-      res.status(400).json({ error: 'Akun Google tidak memiliki alamat email terverifikasi.' });
-      return;
-    }
-
-    const user = await syncGoogleUser({
-      uid: `google_${googleUser.sub}`,
-      email: googleUser.email,
-      displayName: googleUser.name || googleUser.email.split('@')[0],
-      avatarUrl: googleUser.picture || null,
-      recordLogin: true,
-      ipAddress: getClientIp(req),
-      userAgent: req.headers['user-agent'] || 'unknown',
-    });
-
-    if (!user.isActive) {
-      res.status(403).json({ error: 'Akun Anda sedang dinonaktifkan oleh administrator.' });
-      return;
-    }
-
-    const cookieToken = signLocalSessionToken({
-      uid: user.uid,
-      userId: user.id,
-      email: user.email,
-    });
-    setAuthCookie(res, cookieToken);
-
-    res.json({
-      token: cookieToken,
-      user,
-      permissions: getPermissionsForRole(user.role),
-    });
-  } catch (error) {
-    console.error('Google sync error:', error);
-    const msg = error instanceof Error ? error.message : '';
-    if (msg.startsWith('UNREGISTERED_OFFICER:')) {
-      res.status(403).json({ error: msg.slice('UNREGISTERED_OFFICER:'.length) });
-      return;
-    }
-    res.status(401).json({ error: 'Verifikasi akun Google gagal.' });
   }
 });
 

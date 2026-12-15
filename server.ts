@@ -45,6 +45,11 @@ async function startServer() {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
   });
 
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Terjadi kesalahan internal pada server API.';
+    res.status(500).json({ error: message });
+  });
+
   if (process.env['NODE_ENV'] === 'production') {
     const distPath = path.resolve(process.cwd(), 'dist');
     app.use('/src/assets', express.static(path.resolve(process.cwd(), 'src/assets')));
